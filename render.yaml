@@ -1,0 +1,28 @@
+# Render Blueprint - ROYS backend (native Node.js runtime, no Docker).
+# Secrets are entered in the Render dashboard (sync: false) and are never
+# stored in this repository.
+services:
+  - type: web
+    name: roys-backend
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      # Required - the service refuses to boot without it.
+      - key: TELEGRAM_OWNER_ID
+        sync: false
+      # Reserved for later phases; safe to leave empty until those ship.
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
