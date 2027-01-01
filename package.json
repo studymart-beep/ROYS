@@ -17,6 +17,7 @@
     "format:write": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "telegram:set-webhook": "tsx src/telegram/set-webhook.ts",
     "verify": "npm run typecheck && npm run lint && npm run format && npm run test && npm run build"
   },
   "dependencies": {

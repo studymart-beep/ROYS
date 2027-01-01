@@ -26,6 +26,31 @@ const envSchema = z.object({
 
   /** Render assigns this automatically; default suits local development. */
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+
+  /** Bot API token from @BotFather. Structural check only; never logged. */
+  TELEGRAM_BOT_TOKEN: z
+    .string()
+    .regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "must be a Telegram bot token"),
+
+  /**
+   * Shared secret for the X-Telegram-Bot-Api-Secret-Token header, sent by
+   * Telegram when the webhook is registered with `secret_token`.
+   * Charset is Telegram's: A-Z a-z 0-9 _ - (1-256 chars; we require 16+).
+   */
+  TELEGRAM_WEBHOOK_SECRET: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/, {
+    message:
+      "must be 16-256 characters of A-Za-z0-9_- (generate with: openssl rand -base64 32 | tr '+/' '-_')",
+  }),
+
+  /**
+   * Public https base URL of this service (e.g. https://roys-backend.onrender.com).
+   * Only needed by the one-time webhook registration script.
+   */
+  PUBLIC_BASE_URL: z
+    .string()
+    .trim()
+    .regex(/^https:\/\/[^\s/]+(\/[^\s]*)?$/, "must be an https:// URL")
+    .optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

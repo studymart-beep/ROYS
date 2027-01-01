@@ -4,19 +4,21 @@
 Telegram is the only user interface: the owner talks to ROYS in Telegram, and
 ROYS does the research, qualification and follow-up work behind the scenes.
 
-**Status: Phase 1 - project foundation.** The repository currently contains the
-backend skeleton, configuration, tests and CI/CD plumbing. The Telegram bot,
-Gemini intelligence and the discovery engine are intentionally **not**
-implemented yet.
+**Status: Phase 2 - Telegram bot integration.** The backend now receives
+Telegram updates over a verified webhook, restricts interaction to the single
+configured owner, and answers `/start` plus honest placeholder replies. Gemini
+intelligence and the discovery engine arrive in later phases - ROYS does not
+simulate AI responses.
 
 ## Architecture
 
 | Concern         | Choice                                                                                                                             |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| User interface  | Telegram (single authorised owner to start with)                                                                                   |
+| User interface  | Telegram (single authorised owner)                                                                                                 |
+| Transport       | **Webhooks** (production), verified with a secret token                                                                            |
 | Backend         | Node.js 20+ / TypeScript                                                                                                           |
 | Hosting         | Render (native Node runtime, no Docker)                                                                                            |
-| Database        | Supabase PostgreSQL                                                                                                                |
+| Database        | Supabase PostgreSQL (unused until a real schema need exists)                                                                       |
 | AI              | Gemini (later phase)                                                                                                               |
 | Source of truth | GitHub (`main`)                                                                                                                    |
 | Migrations      | Versioned SQL in `supabase/migrations/`, deployed automatically by GitHub Actions - **never** manual SQL in the Supabase dashboard |
@@ -40,9 +42,16 @@ that module (or backing it with a table) without touching its callers.
 │   ├── config/env.ts             # Zod-validated environment (fail fast)
 │   ├── core/owner.ts             # single-owner authorisation gate
 │   ├── core/logger.ts            # structured JSON logger
-│   ├── server/health.ts          # /healthz endpoint for Render
-│   └── index.ts                  # boot: validate env, start server
-├── tests/                        # Vitest unit + HTTP tests
+│   ├── server/app.ts             # HTTP server: /healthz + /webhook/telegram
+│   ├── telegram/
+│   │   ├── api.ts                # Bot API client (fetch-based, no deps)
+│   │   ├── update.ts             # defensive parsing of untrusted updates
+│   │   ├── webhook.ts            # secret-token verification + status codes
+│   │   ├── handler.ts            # owner auth, /start, honest fallback reply
+│   │   └── set-webhook.ts        # one-time webhook registration script
+│   └── index.ts                  # boot: validate env, wire modules, listen
+├── tests/                        # Vitest: env, owner, logger, update, api,
+│                                 # webhook (unit + HTTP), handler, health
 ├── render.yaml                   # Render Blueprint
 ├── .env.example                  # placeholders only - never real values
 └── package.json
@@ -54,25 +63,73 @@ Prerequisites: **Node.js 20+** and npm.
 
 ```bash
 npm ci
-cp .env.example .env      # then set TELEGRAM_OWNER_ID (your numeric Telegram id)
+cp .env.example .env      # then fill in TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN,
+                          # TELEGRAM_WEBHOOK_SECRET (see below)
 npm run dev               # http://127.0.0.1:3000/healthz
 ```
 
 Scripts:
 
-| Command             | Purpose                                  |
-| ------------------- | ---------------------------------------- |
-| `npm run dev`       | Run with hot reload (tsx)                |
-| `npm run typecheck` | TypeScript type checking                 |
-| `npm run lint`      | ESLint                                   |
-| `npm run format`    | Prettier check (`format:write` to fix)   |
-| `npm test`          | Vitest test suite                        |
-| `npm run build`     | Compile to `dist/`                       |
-| `npm start`         | Run the compiled build                   |
-| `npm run verify`    | All of the above in order (what CI runs) |
+| Command                        | Purpose                                  |
+| ------------------------------ | ---------------------------------------- |
+| `npm run dev`                  | Run with hot reload (tsx)                |
+| `npm run typecheck`            | TypeScript type checking                 |
+| `npm run lint`                 | ESLint                                   |
+| `npm run format`               | Prettier check (`format:write` to fix)   |
+| `npm test`                     | Vitest test suite                        |
+| `npm run build`                | Compile to `dist/`                       |
+| `npm start`                    | Run the compiled build                   |
+| `npm run telegram:set-webhook` | Register the webhook with Telegram       |
+| `npm run verify`               | All of the above in order (what CI runs) |
 
 The service refuses to start with an invalid environment (missing or malformed
-`TELEGRAM_OWNER_ID`) and prints the reason without leaking values.
+owner id, bot token or webhook secret) and prints the reason without leaking
+values.
+
+## HTTP endpoints
+
+| Method | Path                | Purpose                                  |
+| ------ | ------------------- | ---------------------------------------- |
+| GET    | `/healthz`          | Render liveness probe                    |
+| POST   | `/webhook/telegram` | Telegram updates, secret-token protected |
+| *      | anything else       | 404                                      |
+
+### Webhook security model
+
+1. **Secret token** - every request must carry
+   `X-Telegram-Bot-Api-Secret-Token` matching `TELEGRAM_WEBHOOK_SECRET`.
+   Comparison is constant-time; missing/wrong values get `401` and never
+   reach the handler. Duplicate headers are treated as absent.
+2. **Payload validation** - bodies must be valid JSON shaped like a Telegram
+   update (`400` otherwise) and are capped at 1 MB (`413` otherwise).
+3. **Owner gate** - only private-chat messages from `TELEGRAM_OWNER_ID` are
+   acted on. Everyone else is ignored **silently** (no reply, so outsiders
+   cannot probe the bot) and the attempt is logged as a warning.
+4. **Non-private chats** (groups/channels) are ignored entirely.
+5. **No content in logs** - message text is never written to logs; only ids,
+   counts and flags. The bot token is scrubbed from any error text.
+
+### Replies (no simulated AI)
+
+| Input from owner | Reply                                                    |
+| ---------------- | -------------------------------------------------------- |
+| `/start`         | Onboarding: authorised-owner notice + capabilities       |
+| Any other text   | Honest notice that the AI assistant is not yet connected |
+
+Errors from the Telegram API propagate so the webhook answers `500` and
+Telegram retries the update.
+
+## Testing the webhook locally
+
+To exercise the webhook locally without
+Telegram, POST a handcrafted update with the secret header:
+
+```bash
+curl -sS -X POST http://127.0.0.1:3000/webhook/telegram \
+  -H 'content-type: application/json' \
+  -H "x-telegram-bot-api-secret-token: $TELEGRAM_WEBHOOK_SECRET" \
+  -d '{"update_id":1,"message":{"message_id":1,"text":"/start","from":{"id":YOUR_OWNER_ID,"is_bot":false},"chat":{"id":YOUR_OWNER_ID,"type":"private"}}}'
+```
 
 ## Continuous integration
 
@@ -124,24 +181,47 @@ build` to build, `npm start` to run, `/healthz` as the health check.
 
 1. Render → New → Blueprint → connect the GitHub repository.
 2. Enter the environment values in the Render dashboard (marked `sync: false`
-   in `render.yaml`): `TELEGRAM_OWNER_ID` is required; the remaining
-   placeholders are reserved for later phases.
+   in `render.yaml`): `TELEGRAM_OWNER_ID`, `TELEGRAM_BOT_TOKEN` and
+   `TELEGRAM_WEBHOOK_SECRET` are required; the rest are optional/reserved.
 3. Render sets `PORT` automatically; the server reads it.
+4. After the first deploy, register the webhook (from your machine, using the
+   same env values):
+
+   ```bash
+   PUBLIC_BASE_URL=https://your-service.onrender.com npm run telegram:set-webhook
+   ```
+
+   This calls Telegram's `setWebhook` with your secret token and
+   `allowed_updates: ["message"]`, then logs only the public URL.
+
+### Required environment variables
+
+| Variable                  | Required | Purpose                                                           |
+| ------------------------- | -------- | ----------------------------------------------------------------- |
+| `TELEGRAM_OWNER_ID`       | yes      | Single authorised Telegram user                                   |
+| `TELEGRAM_BOT_TOKEN`      | yes      | Bot API token (outgoing replies, webhook)                         |
+| `TELEGRAM_WEBHOOK_SECRET` | yes      | Webhook header secret (`openssl rand -base64 32 \| tr '+/' '-_'`) |
+| `PUBLIC_BASE_URL`         | script   | https origin, only for webhook registration                       |
+| `NODE_ENV`, `LOG_LEVEL`   | no       | Defaults: `development`, `info`                                   |
+| `PORT`                    | no       | Assigned by Render                                                |
 
 ## Security rules
 
 - No credentials in source code, config files, or GitHub - secrets live only
-  in GitHub Secrets (CI) and the Render dashboard (runtime).
-- `.env` is gitignored; only `.env.example` (placeholders) is committed.
+  in GitHub Secrets (CI), the Render dashboard (runtime) and `.env` (local,
+  gitignored).
+- Only `.env.example` (placeholders) is committed.
 - The owner id is validated by schema and compared as a string, so large
   Telegram ids never lose precision.
+- Webhook secret comparison is constant-time; secrets and tokens never appear
+  in logs or error responses.
 
 ## Not implemented yet (by design)
 
-- Telegram bot / webhook handling
-- Gemini integration
+- Gemini integration (Phase 3)
 - Client discovery and qualification engine
 - Multi-user authorisation (structure is ready; the gate is single-owner)
+- Persistence (no database tables exist yet - by design)
 
 ## License
 

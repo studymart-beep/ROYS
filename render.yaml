@@ -14,12 +14,17 @@ services:
         value: production
       - key: LOG_LEVEL
         value: info
-      # Required - the service refuses to boot without it.
+      # Required - the service refuses to boot without these.
       - key: TELEGRAM_OWNER_ID
         sync: false
-      # Reserved for later phases; safe to leave empty until those ship.
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      # Optional - only needed to run `npm run telegram:set-webhook`.
+      - key: PUBLIC_BASE_URL
+        sync: false
+      # Reserved for later phases; safe to leave empty until those ship.
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

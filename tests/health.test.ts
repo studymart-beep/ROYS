@@ -1,13 +1,23 @@
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createHealthServer } from "../src/server/health.js";
+import { createAppServer } from "../src/server/app.js";
+import { createLogger } from "../src/core/logger.js";
+import type { WebhookResponse } from "../src/telegram/webhook.js";
+
+const silentLogger = createLogger({ level: "error", write: () => {} });
 
 let server: Server;
 let baseUrl: string;
 
 beforeAll(async () => {
-  server = createHealthServer();
+  server = createAppServer({
+    logger: silentLogger,
+    webhook: async (): Promise<WebhookResponse> => ({
+      status: 200,
+      body: { ok: true },
+    }),
+  });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
   });
@@ -37,6 +47,11 @@ describe("health server", () => {
 
   it("returns 404 for non-GET requests to /healthz", async () => {
     const response = await fetch(`${baseUrl}/healthz`, { method: "POST" });
+    expect(response.status).toBe(404);
+  });
+
+  it("returns 404 for GET on the webhook path (Telegram only POSTs)", async () => {
+    const response = await fetch(`${baseUrl}/webhook/telegram`);
     expect(response.status).toBe(404);
   });
 });

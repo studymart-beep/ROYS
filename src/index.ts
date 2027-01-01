@@ -1,6 +1,12 @@
 import { loadEnv, type Env } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
-import { createHealthServer } from "./server/health.js";
+import { createTelegramApi } from "./telegram/api.js";
+import { createUpdateHandler } from "./telegram/handler.js";
+import {
+  createWebhookHandler,
+  TELEGRAM_WEBHOOK_PATH,
+} from "./telegram/webhook.js";
+import { createAppServer } from "./server/app.js";
 
 /** Read the environment or exit with a clear message (no stack trace). */
 function readEnv(): Env {
@@ -16,12 +22,27 @@ function readEnv(): Env {
 const env = readEnv();
 const logger = createLogger({ level: env.LOG_LEVEL });
 
-const server = createHealthServer();
+const telegramApi = createTelegramApi({ token: env.TELEGRAM_BOT_TOKEN });
+
+const updateHandler = createUpdateHandler({
+  env,
+  api: telegramApi,
+  logger,
+});
+
+const webhookHandler = createWebhookHandler({
+  expectedSecret: env.TELEGRAM_WEBHOOK_SECRET,
+  onUpdate: updateHandler,
+  logger,
+});
+
+const server = createAppServer({ logger, webhook: webhookHandler });
 
 server.listen(env.PORT, () => {
   logger.info("ROYS backend started", {
     port: env.PORT,
     nodeEnv: env.NODE_ENV,
+    webhookPath: TELEGRAM_WEBHOOK_PATH,
     ownerConfigured: env.TELEGRAM_OWNER_ID.length > 0,
   });
 });
@@ -29,8 +50,11 @@ server.listen(env.PORT, () => {
 function shutdown(signal: NodeJS.Signals): void {
   logger.info("Shutdown requested", { signal });
   server.close(() => {
+    logger.info("Shutdown complete", { signal });
     process.exit(0);
   });
+  // Drop idle keep-alive connections so close() can finish promptly.
+  server.closeIdleConnections();
   // Do not hang forever on lingering connections.
   setTimeout(() => process.exit(0), 5000).unref();
 }
