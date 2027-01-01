@@ -29,15 +29,21 @@ export function createSupabaseDatabase(
     throw new Error("timeoutMs must be a positive integer");
   }
 
-  return createClient(options.url, options.serviceRoleKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-    db: { timeout: timeoutMs },
-    ...(options.fetchImpl ? { global: { fetch: options.fetchImpl } } : {}),
-  });
+  try {
+    return createClient(options.url, options.serviceRoleKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+      db: { timeout: timeoutMs },
+      ...(options.fetchImpl ? { global: { fetch: options.fetchImpl } } : {}),
+    });
+  } catch (error) {
+    console.error("DEBUG_CREATE_CLIENT", process.version);
+    console.error(error instanceof Error ? error.stack : error);
+    throw error;
+  }
 }
 
 /**
