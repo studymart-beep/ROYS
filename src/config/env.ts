@@ -51,6 +51,37 @@ const envSchema = z.object({
     .trim()
     .regex(/^https:\/\/[^\s/]+(\/[^\s]*)?$/, "must be an https:// URL")
     .optional(),
+
+  /**
+   * Gemini API key from Google AI Studio. Structural check only; the value
+   * is never logged, never written to disk and only ever sent to Google's
+   * own API endpoint.
+   */
+  GEMINI_API_KEY: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{20,}$/, "must be a Gemini API key"),
+
+  /**
+   * Gemini model id. Verified against the official model docs at the time
+   * of writing; default is the recommended all-round model with function
+   * calling support. Override to trade intelligence for cost/speed.
+   */
+  GEMINI_MODEL: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9][a-z0-9._-]*$/, "must be a Gemini model id")
+    .default("gemini-helium"),
+
+  /**
+   * Upper bound of persisted conversation messages per chat. Oldest turns
+   * are dropped first, bounding token usage and memory.
+   */
+  CONVERSATION_MAX_MESSAGES: z.coerce
+    .number()
+    .int()
+    .min(2)
+    .max(1000)
+    .default(40),
 });
 
 export type Env = z.infer<typeof envSchema>;

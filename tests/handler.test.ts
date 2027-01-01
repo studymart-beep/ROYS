@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Assistant } from "../src/ai/assistant.js";
+import { GeminiError } from "../src/ai/errors.js";
 import { createLogger } from "../src/core/logger.js";
 import { createUpdateHandler, replies } from "../src/telegram/handler.js";
 import type { TelegramApi } from "../src/telegram/api.js";
@@ -13,14 +15,19 @@ function setup() {
   );
   const setWebhook = vi.fn(async () => {});
   const api: TelegramApi = { sendMessage, setWebhook };
+
+  const respond = vi.fn(async (_chatId: number, _text: string) => "AI answer");
+  const reset = vi.fn(async (_chatId: number) => {});
+  const assistant: Assistant = { respond, reset };
+
   const lines: string[] = [];
   const logger = createLogger({ level: "debug", write: (l) => lines.push(l) });
-  const handler = createUpdateHandler({ env, api, logger });
+  const handler = createUpdateHandler({ env, api, logger, assistant });
 
   const parsed = () =>
     lines.map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  return { api, sendMessage, handler, lines, parsed };
+  return { sendMessage, respond, reset, handler, lines, parsed };
 }
 
 function updateFrom(
@@ -55,11 +62,13 @@ function updateFrom(
 }
 
 describe("update handler", () => {
-  it("replies to the owner's /start with the onboarding message", async () => {
-    const { sendMessage, handler } = setup();
+  it("resets the conversation and replies with onboarding on /start", async () => {
+    const { sendMessage, respond, reset, handler } = setup();
 
     await handler(updateFrom({ text: "/start" }));
 
+    expect(reset).toHaveBeenCalledWith(777);
+    expect(respond).not.toHaveBeenCalled();
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith({
       chatId: 777,
@@ -68,62 +77,103 @@ describe("update handler", () => {
     expect(replies.onboarding).toContain("authorised owner");
   });
 
-  it("replies to the owner's ordinary text with an honest fallback", async () => {
-    const { sendMessage, handler } = setup();
+  it("accepts /start with a payload or bot suffix", async () => {
+    const { reset, handler } = setup();
 
-    await handler(updateFrom({ text: "find me some leads" }));
+    await handler(updateFrom({ text: "/start ref=abc" }));
+    await handler(updateFrom({ text: "/start@roys_bot" }));
 
+    expect(reset).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not treat /starting as the start command", async () => {
+    const { reset, respond, handler } = setup();
+
+    await handler(updateFrom({ text: "/starting my day" }));
+
+    expect(reset).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the assistant's answer to the owner's chat", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler(updateFrom({ text: "draft an outreach message" }));
+
+    expect(respond).toHaveBeenCalledWith(777, "draft an outreach message");
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith({
       chatId: 777,
-      text: replies.notConnected,
+      text: "AI answer",
     });
-    // The reply must not pretend an AI model produced it.
-    expect(replies.notConnected).toContain("not connected yet");
   });
 
-  it("silently blocks non-owner users and logs a warning", async () => {
-    const { sendMessage, handler, parsed } = setup();
+  it("chunks long answers to respect Telegram's 4096-character limit", async () => {
+    const { sendMessage, respond, handler } = setup();
+    const longAnswer = `${"Line of answer text. ".repeat(600)}END`;
+    respond.mockResolvedValue(longAnswer);
 
-    await handler(updateFrom({ text: "/start", userId: 999999 }));
+    await handler(updateFrom({ text: "tell me more" }));
 
-    expect(sendMessage).not.toHaveBeenCalled();
-    const warnings = parsed().filter((l) => l.level === "warn");
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toBe("unauthorised Telegram user blocked");
-    expect(warnings[0]?.userId).toBe(999999);
+    const chunks = sendMessage.mock.calls.map((call) => call[0].text);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(4096);
+      expect(chunk.trim().length).toBeGreaterThan(0);
+    }
+    expect(chunks.join(" ")).toBe(longAnswer);
   });
 
-  it("blocks messages with no sender", async () => {
-    const { sendMessage, handler } = setup();
+  it("reports rate limiting honestly instead of inventing an answer", async () => {
+    const { sendMessage, respond, handler } = setup();
+    respond.mockRejectedValue(
+      new GeminiError("rate limited", { code: "rate_limited", attempts: 3 }),
+    );
 
-    await handler(updateFrom({ text: "/start", omitFrom: true }));
+    await handler(updateFrom({ text: "find me clients" }));
 
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const reply = sendMessage.mock.calls[0]![0].text;
+    expect(reply).toContain("rate-limited by Gemini");
+    expect(reply).toContain("try again");
   });
 
-  it("ignores messages from group chats even when they are from the owner", async () => {
-    const { sendMessage, handler } = setup();
+  it("maps an authentication failure to an actionable message", async () => {
+    const { sendMessage, respond, handler } = setup();
+    respond.mockRejectedValue(
+      new GeminiError("bad key", { code: "unauthenticated", status: 401 }),
+    );
 
-    await handler(updateFrom({ text: "/start", chatType: "supergroup" }));
+    await handler(updateFrom({ text: "hello" }));
 
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendMessage.mock.calls[0]![0].text).toContain("GEMINI_API_KEY");
   });
 
-  it("ignores non-text messages", async () => {
-    const { sendMessage, handler } = setup();
+  it("maps an invalid model name to an actionable message", async () => {
+    const { sendMessage, respond, handler } = setup();
+    respond.mockRejectedValue(
+      new GeminiError("bad model", { code: "invalid_request", status: 400 }),
+    );
 
-    await handler(updateFrom({ omitText: true }));
+    await handler(updateFrom({ text: "hello" }));
 
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendMessage.mock.calls[0]![0].text).toContain("GEMINI_MODEL");
   });
 
-  it("ignores updates that carry no message", async () => {
-    const { sendMessage, handler } = setup();
+  it("logs the failure with its structured code and no content", async () => {
+    const { respond, handler, parsed, lines } = setup();
+    respond.mockRejectedValue(
+      new GeminiError("timeout", { code: "timeout", attempts: 2 }),
+    );
 
-    await handler({ updateId: 5 });
+    await handler(updateFrom({ text: "SENSITIVE BRIEF" }));
 
-    expect(sendMessage).not.toHaveBeenCalled();
+    const failure = parsed().find(
+      (line) => line.message === "assistant request failed",
+    );
+    expect(failure?.code).toBe("timeout");
+    expect(failure?.chatId).toBe(777);
+    expect(lines.join("\n")).not.toContain("SENSITIVE BRIEF");
   });
 
   it("lets Telegram API failures propagate for a webhook 500/retry", async () => {
@@ -135,6 +185,64 @@ describe("update handler", () => {
     );
   });
 
+  it("silently blocks non-owner users and logs a warning", async () => {
+    const { sendMessage, respond, handler, parsed } = setup();
+
+    await handler(updateFrom({ text: "hello", userId: 999999 }));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+    const warnings = parsed().filter((l) => l.level === "warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toBe("unauthorised Telegram user blocked");
+    expect(warnings[0]?.userId).toBe(999999);
+  });
+
+  it("blocks messages with no sender", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler(updateFrom({ text: "/start", omitFrom: true }));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("ignores messages from group chats even when they are from the owner", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler(updateFrom({ text: "hi", chatType: "supergroup" }));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("ignores non-text messages", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler(updateFrom({ omitText: true }));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("ignores whitespace-only messages", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler(updateFrom({ text: "   \n  " }));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("ignores updates that carry no message", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    await handler({ updateId: 5 });
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it("does not log message content", async () => {
     const { handler, lines } = setup();
 
@@ -143,5 +251,6 @@ describe("update handler", () => {
 
     const allLogs = lines.join("\n");
     expect(allLogs).not.toContain("super secret client details");
+    expect(allLogs).not.toContain("AI answer");
   });
 });

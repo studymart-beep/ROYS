@@ -5,6 +5,7 @@ const valid = {
   TELEGRAM_OWNER_ID: "123456789",
   TELEGRAM_BOT_TOKEN: "123456789:AAHdqTcvCH1vGWJxfSeOFsKhKsQj4j5k2",
   TELEGRAM_WEBHOOK_SECRET: "test_webhook_secret_0123456789",
+  GEMINI_API_KEY: "test_gemini_api_key_0123456789abcdef",
 };
 
 describe("loadEnv", () => {
@@ -14,10 +15,13 @@ describe("loadEnv", () => {
     expect(env.TELEGRAM_OWNER_ID).toBe("123456789");
     expect(env.TELEGRAM_BOT_TOKEN).toBe(valid.TELEGRAM_BOT_TOKEN);
     expect(env.TELEGRAM_WEBHOOK_SECRET).toBe(valid.TELEGRAM_WEBHOOK_SECRET);
+    expect(env.GEMINI_API_KEY).toBe(valid.GEMINI_API_KEY);
     expect(env.PUBLIC_BASE_URL).toBeUndefined();
     expect(env.NODE_ENV).toBe("development");
     expect(env.LOG_LEVEL).toBe("info");
     expect(env.PORT).toBe(3000);
+    expect(env.GEMINI_MODEL).toBe("gemini-helium");
+    expect(env.CONVERSATION_MAX_MESSAGES).toBe(40);
   });
 
   it("fails when TELEGRAM_OWNER_ID is missing", () => {
@@ -87,6 +91,82 @@ describe("loadEnv", () => {
       expect(() =>
         loadEnv({ ...valid, TELEGRAM_WEBHOOK_SECRET: "x".repeat(16) + "!" }),
       ).toThrow(/TELEGRAM_WEBHOOK_SECRET/);
+    });
+  });
+
+  describe("GEMINI_API_KEY", () => {
+    it("is required", () => {
+      const { GEMINI_API_KEY: _omitted, ...rest } = valid;
+      expect(() => loadEnv(rest)).toThrow(/GEMINI_API_KEY/);
+    });
+
+    it("rejects a key that is too short", () => {
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_API_KEY: "short_key_123456789" }),
+      ).toThrow(/GEMINI_API_KEY/);
+    });
+
+    it("rejects a key with illegal characters", () => {
+      expect(() =>
+        loadEnv({
+          ...valid,
+          GEMINI_API_KEY: "AIzaSy-invalid key with spaces!",
+        }),
+      ).toThrow(/GEMINI_API_KEY/);
+    });
+
+    it("accepts a realistic Google API key shape", () => {
+      const env = loadEnv({
+        ...valid,
+        GEMINI_API_KEY: "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4o5p6q",
+      });
+      expect(env.GEMINI_API_KEY.startsWith("AIza")).toBe(true);
+    });
+  });
+
+  describe("GEMINI_MODEL", () => {
+    it("defaults to gemini-helium", () => {
+      expect(loadEnv(valid).GEMINI_MODEL).toBe("gemini-helium");
+    });
+
+    it("accepts a custom model id", () => {
+      expect(
+        loadEnv({ ...valid, GEMINI_MODEL: "gemini-3.8-flash" }).GEMINI_MODEL,
+      ).toBe("gemini-3.8-flash");
+    });
+
+    it("rejects a model id with spaces or uppercase", () => {
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_MODEL: "Gemini Helium" }),
+      ).toThrow(/GEMINI_MODEL/);
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_MODEL: "models/gemini-helium" }),
+      ).toThrow(/GEMINI_MODEL/);
+    });
+  });
+
+  describe("CONVERSATION_MAX_MESSAGES", () => {
+    it("defaults to 40", () => {
+      expect(loadEnv(valid).CONVERSATION_MAX_MESSAGES).toBe(40);
+    });
+
+    it("coerces a string value", () => {
+      expect(
+        loadEnv({ ...valid, CONVERSATION_MAX_MESSAGES: "12" })
+          .CONVERSATION_MAX_MESSAGES,
+      ).toBe(12);
+    });
+
+    it("rejects values outside the allowed range", () => {
+      expect(() =>
+        loadEnv({ ...valid, CONVERSATION_MAX_MESSAGES: "1" }),
+      ).toThrow(/CONVERSATION_MAX_MESSAGES/);
+      expect(() =>
+        loadEnv({ ...valid, CONVERSATION_MAX_MESSAGES: "5000" }),
+      ).toThrow(/CONVERSATION_MAX_MESSAGES/);
+      expect(() =>
+        loadEnv({ ...valid, CONVERSATION_MAX_MESSAGES: "lots" }),
+      ).toThrow(/CONVERSATION_MAX_MESSAGES/);
     });
   });
 
