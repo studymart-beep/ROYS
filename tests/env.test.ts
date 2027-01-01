@@ -12,11 +12,33 @@ import { loadEnv } from "../src/config/env.js";
 const STANDARD_KEY = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4o5p6q"; // 39 chars
 const AUTH_KEY = `AQ.${"SyntheticAuthKeyBody_0123456789abcdefghijklmnop"}`;
 
+const SUPABASE_URL = "https://test-project.supabase.co";
+const SUPABASE_SECRET_KEY = "sb_secret_SyntheticSecretKey_0123456789";
+
+function syntheticJwt(payload: Record<string, unknown>): string {
+  const encode = (value: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  return `${encode({ alg: "HS256", typ: "JWT" })}.${encode(payload)}.c3ludGhldGlj`;
+}
+
+const LEGACY_SERVICE_ROLE_KEY = syntheticJwt({
+  role: "service_role",
+  iss: "supabase",
+  ref: "test-project",
+});
+const LEGACY_ANON_KEY = syntheticJwt({
+  role: "anon",
+  iss: "supabase",
+  ref: "test-project",
+});
+
 const valid = {
   TELEGRAM_OWNER_ID: "123456789",
   TELEGRAM_BOT_TOKEN: "123456789:AAHdqTcvCH1vGWJxfSeOFsKhKsQj4j5k2",
   TELEGRAM_WEBHOOK_SECRET: "test_webhook_secret_0123456789",
   GEMINI_API_KEY: STANDARD_KEY,
+  SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY: SUPABASE_SECRET_KEY,
 };
 
 describe("loadEnv", () => {
@@ -27,6 +49,8 @@ describe("loadEnv", () => {
     expect(env.TELEGRAM_BOT_TOKEN).toBe(valid.TELEGRAM_BOT_TOKEN);
     expect(env.TELEGRAM_WEBHOOK_SECRET).toBe(valid.TELEGRAM_WEBHOOK_SECRET);
     expect(env.GEMINI_API_KEY).toBe(valid.GEMINI_API_KEY);
+    expect(env.SUPABASE_URL).toBe(SUPABASE_URL);
+    expect(env.SUPABASE_SERVICE_ROLE_KEY).toBe(SUPABASE_SECRET_KEY);
     expect(env.PUBLIC_BASE_URL).toBeUndefined();
     expect(env.NODE_ENV).toBe("development");
     expect(env.LOG_LEVEL).toBe("info");
@@ -263,6 +287,157 @@ describe("loadEnv", () => {
       expect(() =>
         loadEnv({ ...valid, CONVERSATION_MAX_MESSAGES: "lots" }),
       ).toThrow(/CONVERSATION_MAX_MESSAGES/);
+    });
+  });
+
+  describe("SUPABASE_URL", () => {
+    it("is required", () => {
+      const { SUPABASE_URL: _omitted, ...rest } = valid;
+      expect(() => loadEnv(rest)).toThrow(/SUPABASE_URL/);
+    });
+
+    it("trims whitespace and a trailing slash", () => {
+      expect(
+        loadEnv({ ...valid, SUPABASE_URL: `  ${SUPABASE_URL}/  ` })
+          .SUPABASE_URL,
+      ).toBe(SUPABASE_URL);
+      expect(
+        loadEnv({ ...valid, SUPABASE_URL: `${SUPABASE_URL}/` }).SUPABASE_URL,
+      ).toBe(SUPABASE_URL);
+    });
+
+    it("rejects non-https URLs", () => {
+      expect(() =>
+        loadEnv({ ...valid, SUPABASE_URL: "http://test-project.supabase.co" }),
+      ).toThrow(/SUPABASE_URL/);
+    });
+
+    it("rejects URLs with a path, query, hash or credentials", () => {
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_URL: "https://test-project.supabase.co/rest/v1",
+        }),
+      ).toThrow(/SUPABASE_URL/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_URL: "https://test-project.supabase.co/?apikey=x",
+        }),
+      ).toThrow(/SUPABASE_URL/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_URL: "https://test-project.supabase.co/#fragment",
+        }),
+      ).toThrow(/SUPABASE_URL/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_URL: "https://user:pass@test-project.supabase.co",
+        }),
+      ).toThrow(/SUPABASE_URL/);
+    });
+
+    it("rejects a malformed URL", () => {
+      expect(() => loadEnv({ ...valid, SUPABASE_URL: "not a url" })).toThrow(
+        /SUPABASE_URL/,
+      );
+    });
+  });
+
+  describe("SUPABASE_SERVICE_ROLE_KEY", () => {
+    it("is required", () => {
+      const { SUPABASE_SERVICE_ROLE_KEY: _omitted, ...rest } = valid;
+      expect(() => loadEnv(rest)).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("accepts an sb_secret_ key with at least 16 suffix characters", () => {
+      const minimumKey = `sb_secret_${"a".repeat(16)}`;
+      expect(
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: minimumKey })
+          .SUPABASE_SERVICE_ROLE_KEY,
+      ).toBe(minimumKey);
+    });
+
+    it("trims a pasted trailing newline", () => {
+      expect(
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: `${SUPABASE_SECRET_KEY}\n`,
+        }).SUPABASE_SERVICE_ROLE_KEY,
+      ).toBe(SUPABASE_SECRET_KEY);
+    });
+
+    it("rejects a short or malformed sb_secret_ key", () => {
+      expect(() =>
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: "sb_secret_short" }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: `sb_secret_${"a".repeat(10)}!`,
+        }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("rejects a public publishable key", () => {
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: `sb_publishable_${"a".repeat(24)}`,
+        }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("accepts a legacy service_role JWT", () => {
+      expect(
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: LEGACY_SERVICE_ROLE_KEY,
+        }).SUPABASE_SERVICE_ROLE_KEY,
+      ).toBe(LEGACY_SERVICE_ROLE_KEY);
+    });
+
+    it("rejects a legacy anon JWT", () => {
+      expect(() =>
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: LEGACY_ANON_KEY }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("rejects malformed JWT-like values", () => {
+      expect(() =>
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: "eyJnot-a-jwt" }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: "eyJhbGciOiJIUzI1NiJ9.!!!.sig",
+        }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+      expect(() =>
+        loadEnv({
+          ...valid,
+          SUPABASE_SERVICE_ROLE_KEY: syntheticJwt({ role: "authenticated" }),
+        }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("rejects arbitrary strings", () => {
+      expect(() =>
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: "just-some-key" }),
+      ).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it("never echoes a rejected key in the error message", () => {
+      const badKey = `sb_publishable_THIS_MUST_NOT_BE_ECHOED_${"x".repeat(16)}`;
+      try {
+        loadEnv({ ...valid, SUPABASE_SERVICE_ROLE_KEY: badKey });
+        expect.unreachable("loadEnv should have thrown");
+      } catch (error) {
+        expect(String(error)).not.toContain(badKey);
+        expect(String(error)).not.toContain("THIS_MUST_NOT_BE_ECHOED");
+      }
     });
   });
 

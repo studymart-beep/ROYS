@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createAssistant } from "../src/ai/assistant.js";
-import { createInMemoryConversationStore } from "../src/ai/conversation.js";
+import {
+  createInMemoryConversationStore,
+  type ConversationContext,
+  type ConversationStore,
+} from "../src/ai/conversation.js";
 import { GeminiError } from "../src/ai/errors.js";
 import { createToolRegistry, type ToolDefinition } from "../src/ai/tools.js";
 import type {
@@ -10,18 +14,27 @@ import type {
   GenerateResult,
 } from "../src/ai/types.js";
 import { createLogger } from "../src/core/logger.js";
+import { DatabaseError } from "../src/db/errors.js";
 
+const OWNER_ID = "123456789";
 const CHAT_ID = 777;
+const CONTEXT: ConversationContext = { ownerId: OWNER_ID, chatId: CHAT_ID };
+
+function context(chatId: number, ownerId = OWNER_ID): ConversationContext {
+  return { ownerId, chatId };
+}
 
 const echoSchema = z.object({ q: z.string() });
 
-function echoTool(onExecute?: () => void): ToolDefinition<{ q: string }> {
+function echoTool(
+  onExecute?: (toolContext: unknown) => void,
+): ToolDefinition<{ q: string }> {
   return {
     name: "echo",
     description: "Echoes the input back",
     parameters: echoSchema,
-    execute: async (input) => {
-      onExecute?.();
+    execute: async (input, toolContext) => {
+      onExecute?.(toolContext);
       return JSON.stringify({ echoed: input.q });
     },
   };
@@ -62,10 +75,15 @@ function toolCall(
 
 function setup(
   results: Array<Error | GenerateResult>,
-  options: { tools?: ToolDefinition[]; maxToolRounds?: number } = {},
+  options: {
+    tools?: ToolDefinition[];
+    maxToolRounds?: number;
+    store?: ConversationStore;
+  } = {},
 ) {
   const { provider, requests } = queuedProvider(...results);
-  const store = createInMemoryConversationStore({ maxMessages: 40 });
+  const store =
+    options.store ?? createInMemoryConversationStore({ maxMessages: 40 });
   const registry = createToolRegistry(options.tools ?? []);
   const logLines: string[] = [];
   const logger = createLogger({
@@ -90,10 +108,10 @@ describe("assistant", () => {
   it("answers with plain text and persists the turn", async () => {
     const { assistant, store } = setup([answer("Hello Royce")]);
 
-    const reply = await assistant.respond(CHAT_ID, "hi");
+    const reply = await assistant.respond(CONTEXT, "hi");
 
     expect(reply).toBe("Hello Royce");
-    expect(await store.getHistory(CHAT_ID)).toEqual([
+    expect(await store.getHistory(CONTEXT)).toEqual([
       { role: "user", parts: [{ type: "text", text: "hi" }] },
       { role: "model", parts: [{ type: "text", text: "Hello Royce" }] },
     ]);
@@ -104,7 +122,7 @@ describe("assistant", () => {
       tools: [echoTool()],
     });
 
-    await assistant.respond(CHAT_ID, "question");
+    await assistant.respond(CONTEXT, "question");
 
     expect(requests[0]!.systemInstruction).toContain(
       "private AI client-acquisition assistant for Royce Marketing",
@@ -115,7 +133,7 @@ describe("assistant", () => {
   it("advertises no tools when the registry is empty", async () => {
     const { assistant, requests } = setup([answer("ok")]);
 
-    await assistant.respond(CHAT_ID, "question");
+    await assistant.respond(CONTEXT, "question");
 
     expect(requests[0]!.tools).toEqual([]);
   });
@@ -126,8 +144,8 @@ describe("assistant", () => {
       answer("second answer"),
     ]);
 
-    await assistant.respond(CHAT_ID, "first question");
-    await assistant.respond(CHAT_ID, "second question");
+    await assistant.respond(CONTEXT, "first question");
+    await assistant.respond(CONTEXT, "second question");
 
     expect(requests[1]!.messages).toHaveLength(3);
     expect(requests[1]!.messages[0]).toEqual({
@@ -151,7 +169,7 @@ describe("assistant", () => {
       { tools: [echoTool(() => (executed += 1))] },
     );
 
-    const reply = await assistant.respond(CHAT_ID, "use the tool");
+    const reply = await assistant.respond(CONTEXT, "use the tool");
 
     expect(executed).toBe(1);
     expect(reply).toBe("the tool said pong");
@@ -174,13 +192,41 @@ describe("assistant", () => {
     });
 
     // Only the final text turn is persisted - tool parts stay ephemeral.
-    const history = await store.getHistory(CHAT_ID);
+    const history = await store.getHistory(CONTEXT);
     expect(history).toHaveLength(2);
     expect(
       history.every((message) =>
         message.parts.every((part) => part.type === "text"),
       ),
     ).toBe(true);
+  });
+
+  it("passes trusted owner and turn source context to tools", async () => {
+    let captured: unknown;
+    const { assistant } = setup(
+      [toolCall("echo", { q: "ping" }), answer("done")],
+      {
+        tools: [
+          echoTool((toolContext) => {
+            captured = toolContext;
+          }),
+        ],
+      },
+    );
+
+    await assistant.respond(CONTEXT, "use the tool", {
+      updateId: 77,
+      messageId: 88,
+    });
+
+    expect(captured).toMatchObject({
+      source: {
+        ownerId: OWNER_ID,
+        chatId: CHAT_ID,
+        updateId: 77,
+        messageId: 88,
+      },
+    });
   });
 
   it("passes tool failures back to the model instead of throwing", async () => {
@@ -198,7 +244,7 @@ describe("assistant", () => {
       { tools: [failing] },
     );
 
-    const reply = await assistant.respond(CHAT_ID, "try it");
+    const reply = await assistant.respond(CONTEXT, "try it");
 
     expect(reply).toBe("recovered");
     const resultPart = requests[1]!.messages[2]!.parts[0] as {
@@ -209,6 +255,24 @@ describe("assistant", () => {
     expect(resultPart.error).toContain("tool exploded");
   });
 
+  it("reuses the stored reply for a duplicate Telegram update", async () => {
+    const { assistant, requests, store } = setup([answer("first reply")]);
+
+    const first = await assistant.respond(CONTEXT, "hello", {
+      updateId: 42,
+      messageId: 7,
+    });
+    const second = await assistant.respond(CONTEXT, "hello", {
+      updateId: 42,
+      messageId: 7,
+    });
+
+    expect(first).toBe("first reply");
+    expect(second).toBe("first reply");
+    expect(requests).toHaveLength(1);
+    expect(await store.getHistory(CONTEXT)).toHaveLength(2);
+  });
+
   it("stops when the tool-round limit is reached", async () => {
     const { assistant, requests } = setup(
       [toolCall("echo", { q: "1" }), toolCall("echo", { q: "2" })],
@@ -216,7 +280,7 @@ describe("assistant", () => {
     );
 
     const error = await assistant
-      .respond(CHAT_ID, "loop forever")
+      .respond(CONTEXT, "loop forever")
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(GeminiError);
@@ -230,19 +294,66 @@ describe("assistant", () => {
     ]);
 
     const error = await assistant
-      .respond(CHAT_ID, "hello")
+      .respond(CONTEXT, "hello")
       .catch((e: unknown) => e);
 
     expect((error as GeminiError).code).toBe("rate_limited");
     expect((error as GeminiError).attempts).toBe(3);
-    expect(await store.getHistory(CHAT_ID)).toEqual([]);
+    expect(await store.getHistory(CONTEXT)).toEqual([]);
+  });
+
+  it("propagates database errors instead of pretending success", async () => {
+    const failure = new DatabaseError("unavailable", {
+      operation: "getHistory",
+      attempts: 3,
+    });
+    const failingStore: ConversationStore = {
+      getHistory: async () => {
+        throw failure;
+      },
+      append: async () => {},
+      clear: async () => {},
+    };
+    const { assistant, requests } = setup([], { store: failingStore });
+
+    const error = await assistant
+      .respond(CONTEXT, "hello")
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DatabaseError);
+    expect((error as DatabaseError).code).toBe("unavailable");
+    expect((error as DatabaseError).operation).toBe("getHistory");
+    expect((error as DatabaseError).attempts).toBe(3);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("propagates database errors when persisting the answer", async () => {
+    const failure = new DatabaseError("timeout", {
+      operation: "appendMessages",
+      attempts: 2,
+    });
+    const store: ConversationStore = {
+      getHistory: async () => [],
+      append: async () => {
+        throw failure;
+      },
+      clear: async () => {},
+    };
+    const { assistant } = setup([answer("will not persist")], { store });
+
+    const error = await assistant
+      .respond(CONTEXT, "hello")
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DatabaseError);
+    expect((error as DatabaseError).code).toBe("timeout");
   });
 
   it("rejects an empty model answer", async () => {
     const { assistant } = setup([{ toolCalls: [] }]);
 
     const error = await assistant
-      .respond(CHAT_ID, "hello")
+      .respond(CONTEXT, "hello")
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(GeminiError);
@@ -252,11 +363,11 @@ describe("assistant", () => {
   it("reset clears the stored conversation", async () => {
     const { assistant, store } = setup([answer("one"), answer("two")]);
 
-    await assistant.respond(CHAT_ID, "first");
-    await assistant.reset(CHAT_ID);
-    await assistant.respond(CHAT_ID, "again");
+    await assistant.respond(CONTEXT, "first");
+    await assistant.reset(CONTEXT);
+    await assistant.respond(CONTEXT, "again");
 
-    expect(await store.getHistory(CHAT_ID)).toEqual([
+    expect(await store.getHistory(CONTEXT)).toEqual([
       { role: "user", parts: [{ type: "text", text: "again" }] },
       { role: "model", parts: [{ type: "text", text: "two" }] },
     ]);
@@ -265,11 +376,21 @@ describe("assistant", () => {
   it("keeps conversations separate per chat", async () => {
     const { assistant, store } = setup([answer("a"), answer("b")]);
 
-    await assistant.respond(1, "one");
-    await assistant.respond(2, "two");
+    await assistant.respond(context(1), "one");
+    await assistant.respond(context(2), "two");
 
-    expect(await store.getHistory(1)).toHaveLength(2);
-    expect(await store.getHistory(2)).toHaveLength(2);
+    expect(await store.getHistory(context(1))).toHaveLength(2);
+    expect(await store.getHistory(context(2))).toHaveLength(2);
+  });
+
+  it("keeps conversations separate per owner", async () => {
+    const { assistant, store } = setup([answer("a"), answer("b")]);
+
+    await assistant.respond(context(CHAT_ID, "owner-a"), "one");
+    await assistant.respond(context(CHAT_ID, "owner-b"), "two");
+
+    expect(await store.getHistory(context(CHAT_ID, "owner-a"))).toHaveLength(2);
+    expect(await store.getHistory(context(CHAT_ID, "owner-b"))).toHaveLength(2);
   });
 
   it("rejects an invalid maxToolRounds", () => {
@@ -287,7 +408,7 @@ describe("assistant", () => {
   it("does not log message content", async () => {
     const { assistant, logLines } = setup([answer("sensitive answer")]);
 
-    await assistant.respond(CHAT_ID, "SENSITIVE_CLIENT_DETAILS");
+    await assistant.respond(CONTEXT, "SENSITIVE_CLIENT_DETAILS");
 
     const dump = logLines.join("\n");
     expect(dump).not.toContain("SENSITIVE_CLIENT_DETAILS");

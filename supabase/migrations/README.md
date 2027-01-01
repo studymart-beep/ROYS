@@ -12,6 +12,27 @@ Version-controlled SQL migrations for ROYS.
   Supabase dashboard - the remote history table and this directory would drift.
 - Migrations are append-only. To change an applied migration, add a new one.
 
+## Current schema
+
+`20270101180323_create_memory_schema.sql` (Phase 4) creates:
+
+- `conversations` - one row per owner + channel + external chat, unique per
+  `(owner_id, channel, external_chat_id)`.
+- `conversation_messages` - text turns with a monotonic sequence, owner-scoped
+  composite foreign key, and a unique `(conversation_id, telegram_update_id,
+role)` constraint so webhook retries cannot duplicate turns.
+- `user_memories` - controlled long-term memories (explicit memory kinds,
+  optional dedupe key, source conversation/message references, timestamps,
+  active/archive state).
+- `memory_events` - immutable audit/mutation events with a unique
+  `(owner_id, idempotency_key)` constraint.
+
+The migration also creates the atomic, idempotent `remember_memory` and
+`archive_memory` RPCs, enables RLS on all four tables with owner-only policies
+for `authenticated` (no `anon` policies), and restricts RPC execution to
+`service_role`. The Render backend uses the service-role/secret key and filters
+every query by `owner_id` explicitly.
+
 ## CI/CD
 
 `.github/workflows/supabase-migrations.yml` validates `supabase/config.jsonc`,
@@ -26,5 +47,6 @@ Required GitHub repository secrets:
 | `SUPABASE_DB_PASSWORD`  | Project database password (used by `db push`)   |
 | `SUPABASE_PROJECT_REF`  | 20-character project ref from the dashboard URL |
 
-No schema exists yet: migrations are added only when there is a real
-schema requirement.
+If the migration workflow has not run successfully, the backend starts (it
+logs a connectivity/schema warning) but database-backed requests fail honestly
+until the schema is applied.

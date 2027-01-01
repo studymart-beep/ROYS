@@ -1,8 +1,12 @@
 import type { Logger } from "../core/logger.js";
-import type { ConversationStore } from "./conversation.js";
+import type {
+  ConversationContext,
+  ConversationStore,
+  ConversationTurnMetadata,
+} from "./conversation.js";
 import { GeminiError } from "./errors.js";
 import { ROYS_SYSTEM_INSTRUCTION } from "./system-prompt.js";
-import type { ToolRegistry } from "./tools.js";
+import type { ToolContext, ToolRegistry } from "./tools.js";
 import { executeTool } from "./tools.js";
 import type { AiMessage, AiProvider, AiToolCallPart } from "./types.js";
 
@@ -10,18 +14,19 @@ import type { AiMessage, AiProvider, AiToolCallPart } from "./types.js";
  * The assistant: natural-language conversation + a bounded tool loop.
  *
  * Flow for one owner message:
- * 1. load persisted text history for the chat
- * 2. append the user's message and ask Gemini (with system instructions and
+ * 1. if the Telegram update was already answered, return the stored reply
+ * 2. load persisted text history for the chat
+ * 3. append the user's message and ask Gemini (with system instructions and
  *    the registered tool declarations)
- * 3. if the model requests tools, execute them (validated, never throwing),
+ * 4. if the model requests tools, execute them (validated, never throwing),
  *    feed the results back, and ask again - at most `maxToolRounds` rounds
- * 4. persist the final user/assistant text pair and return the answer
+ * 5. persist the final user/assistant text pair and return the answer
  *
- * Tool transcripts stay ephemeral: only text turns reach the store, so a
- * future Supabase-backed store needs no special handling for tool parts.
+ * Tool transcripts stay ephemeral: only text turns reach the store.
  *
- * Nothing is persisted when a request fails - the next attempt resends the
- * message instead of leaving a half-written turn behind.
+ * Nothing is persisted when a Gemini request fails - the next attempt resends
+ * the message instead of leaving a half-written turn behind. Database errors
+ * propagate as `DatabaseError` so the Telegram layer reports them honestly.
  */
 
 export const DEFAULT_MAX_TOOL_ROUNDS = 5;
@@ -34,11 +39,20 @@ export interface AssistantDeps {
   maxToolRounds?: number;
 }
 
+export interface AssistantTurnOptions {
+  updateId?: number;
+  messageId?: number;
+}
+
 export interface Assistant {
-  /** Produce ROYS' reply to one owner message. Throws `GeminiError`. */
-  respond(chatId: number, text: string): Promise<string>;
+  /** Produce ROYS' reply to one owner message. Throws Gemini/DatabaseError. */
+  respond(
+    context: ConversationContext,
+    text: string,
+    options?: AssistantTurnOptions,
+  ): Promise<string>;
   /** Forget a chat's conversation (used by /start). */
-  reset(chatId: number): Promise<void>;
+  reset(context: ConversationContext): Promise<void>;
 }
 
 export function createAssistant(deps: AssistantDeps): Assistant {
@@ -49,14 +63,48 @@ export function createAssistant(deps: AssistantDeps): Assistant {
   }
 
   return {
-    async respond(chatId, text) {
+    async respond(context, text, options = {}) {
+      const metadata: ConversationTurnMetadata = {};
+      if (options.updateId !== undefined) metadata.updateId = options.updateId;
+      if (options.messageId !== undefined)
+        metadata.messageId = options.messageId;
+
+      if (options.updateId !== undefined && deps.store.findReplyForUpdate) {
+        const stored = await deps.store.findReplyForUpdate(
+          context,
+          options.updateId,
+        );
+        if (stored !== null) {
+          deps.logger.debug("assistant reused stored reply", {
+            chatId: context.chatId,
+            updateId: options.updateId,
+            answerLength: stored.length,
+          });
+          return stored;
+        }
+      }
+
       const userMessage: AiMessage = {
         role: "user",
         parts: [{ type: "text", text }],
       };
 
-      const history = await deps.store.getHistory(chatId);
+      const history = await deps.store.getHistory(context);
       const messages: AiMessage[] = [...history, userMessage];
+
+      const toolContext: ToolContext = {
+        logger: deps.logger,
+        source: {
+          ownerId: context.ownerId,
+          chatId: context.chatId,
+          ...(options.updateId !== undefined
+            ? { updateId: options.updateId }
+            : {}),
+          ...(options.messageId !== undefined
+            ? { messageId: options.messageId }
+            : {}),
+        },
+      };
 
       for (let round = 0; round <= maxToolRounds; round += 1) {
         const result = await deps.provider.generate({
@@ -75,13 +123,17 @@ export function createAssistant(deps: AssistantDeps): Assistant {
             });
           }
 
-          await deps.store.append(chatId, [
-            userMessage,
-            { role: "model", parts: [{ type: "text", text: answer }] },
-          ]);
+          await deps.store.append(
+            context,
+            [
+              userMessage,
+              { role: "model", parts: [{ type: "text", text: answer }] },
+            ],
+            Object.keys(metadata).length > 0 ? metadata : undefined,
+          );
 
           deps.logger.debug("assistant answered", {
-            chatId,
+            chatId: context.chatId,
             rounds: round,
             answerLength: answer.length,
           });
@@ -93,7 +145,7 @@ export function createAssistant(deps: AssistantDeps): Assistant {
         if (round >= maxToolRounds) {
           // No tool-execution rounds left and still no text answer.
           deps.logger.error("assistant tool loop limit reached", {
-            chatId,
+            chatId: context.chatId,
             maxToolRounds,
           });
           throw new GeminiError(
@@ -114,7 +166,7 @@ export function createAssistant(deps: AssistantDeps): Assistant {
               name: call.name,
               args: call.args,
             },
-            { logger: deps.logger },
+            toolContext,
           );
           resultParts.push({
             type: "toolResult" as const,
@@ -135,15 +187,15 @@ export function createAssistant(deps: AssistantDeps): Assistant {
         { code: "unknown" },
       );
       deps.logger.error("assistant tool loop limit reached", {
-        chatId,
+        chatId: context.chatId,
         maxToolRounds,
       });
       throw limitError;
     },
 
-    async reset(chatId) {
-      await deps.store.clear(chatId);
-      deps.logger.info("conversation reset", { chatId });
+    async reset(context) {
+      await deps.store.clear(context);
+      deps.logger.info("conversation reset", { chatId: context.chatId });
     },
   };
 }

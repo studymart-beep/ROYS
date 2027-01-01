@@ -23,6 +23,10 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       # Optional - defaults shown here; override to change behaviour.
       - key: GEMINI_MODEL
         value: gemini-helium
@@ -30,9 +34,4 @@ services:
         value: "40"
       # Optional - only needed to run `npm run telegram:set-webhook`.
       - key: PUBLIC_BASE_URL
-        sync: false
-      # Reserved for later phases; safe to leave empty until those ship.
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false

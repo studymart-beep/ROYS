@@ -1,8 +1,10 @@
 import type { Assistant } from "../ai/assistant.js";
+import type { ConversationContext } from "../ai/conversation.js";
 import { toGeminiError, type GeminiError } from "../ai/errors.js";
 import type { Env } from "../config/env.js";
 import type { Logger } from "../core/logger.js";
 import { isAuthorisedOwner } from "../core/owner.js";
+import { DatabaseError } from "../db/errors.js";
 import type { TelegramApi } from "./api.js";
 import { splitTelegramMessage } from "./format.js";
 import type { TelegramUpdate } from "./update.js";
@@ -48,6 +50,38 @@ function friendlyGeminiError(error: GeminiError): string {
   }
 }
 
+/**
+ * Honest database failure messages. The raw database error is never shown or
+ * logged because PostgREST/PostgreSQL messages can echo stored row content.
+ */
+function friendlyDatabaseError(error: DatabaseError): string {
+  switch (error.code) {
+    case "connection":
+    case "timeout":
+    case "unavailable":
+    case "rate_limited":
+      return "ROYS could not reach its memory database right now, so nothing was saved. Please try again in a moment.";
+    case "unauthorised":
+      return "The memory database rejected ROYS's credentials. Check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the Render dashboard.";
+    case "schema":
+      return "The memory database schema is missing or out of date. Apply the Supabase migrations, then try again.";
+    case "conflict":
+    case "invalid_input":
+    case "not_found":
+    case "unknown":
+      return "ROYS hit a database error while handling that. Nothing was saved. Please try again.";
+  }
+}
+
+function databaseLogFields(error: DatabaseError): Record<string, unknown> {
+  return {
+    code: error.code,
+    operation: error.operation,
+    attempts: error.attempts,
+    ...(error.status !== undefined ? { status: error.status } : {}),
+  };
+}
+
 /** "/start", "/start@bot" or "/start payload" - never a plain "/starting". */
 function isStartCommand(text: string): boolean {
   return /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/.test(text);
@@ -82,9 +116,9 @@ export interface UpdateHandlerDeps {
  * 4. Everything else goes to the assistant as natural language; replies are
  *    chunked to respect Telegram's 4096-character limit.
  *
- * Gemini failures are reported to the owner with an honest, code-specific
- * message - never a fabricated answer. Other errors propagate so the webhook
- * answers 500 and Telegram retries.
+ * Gemini and database failures are reported to the owner with an honest,
+ * code-specific message - never a fabricated answer. Other errors propagate
+ * so the webhook answers 500 and Telegram retries.
  */
 export function createUpdateHandler(
   deps: UpdateHandlerDeps,
@@ -144,9 +178,29 @@ export function createUpdateHandler(
     });
 
     const chatId = message.chat.id;
+    const context: ConversationContext = {
+      ownerId: deps.env.TELEGRAM_OWNER_ID,
+      chatId,
+    };
 
     if (isStartCommand(text)) {
-      await deps.assistant.reset(chatId);
+      try {
+        await deps.assistant.reset(context);
+      } catch (error) {
+        if (error instanceof DatabaseError) {
+          deps.logger.error("conversation reset failed", {
+            updateId: update.updateId,
+            chatId,
+            ...databaseLogFields(error),
+          });
+          await deps.api.sendMessage({
+            chatId,
+            text: friendlyDatabaseError(error),
+          });
+          return;
+        }
+        throw error;
+      }
       await sendChunked(deps.api, chatId, ONBOARDING_REPLY);
       return;
     }
@@ -155,8 +209,24 @@ export function createUpdateHandler(
     // propagate so the webhook answers 500 and Telegram retries.
     let answer: string;
     try {
-      answer = await deps.assistant.respond(chatId, text);
+      answer = await deps.assistant.respond(context, text, {
+        updateId: update.updateId,
+        messageId: message.messageId,
+      });
     } catch (error) {
+      if (error instanceof DatabaseError) {
+        deps.logger.error("assistant database operation failed", {
+          updateId: update.updateId,
+          chatId,
+          ...databaseLogFields(error),
+        });
+        await deps.api.sendMessage({
+          chatId,
+          text: friendlyDatabaseError(error),
+        });
+        return;
+      }
+
       const geminiError = toGeminiError(error);
       deps.logger.error("assistant request failed", {
         updateId: update.updateId,

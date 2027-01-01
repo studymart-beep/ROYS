@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant } from "../src/ai/assistant.js";
+import type { ConversationContext } from "../src/ai/conversation.js";
 import { GeminiError } from "../src/ai/errors.js";
 import { createLogger } from "../src/core/logger.js";
+import { DatabaseError } from "../src/db/errors.js";
 import { createUpdateHandler, replies } from "../src/telegram/handler.js";
 import type { TelegramApi } from "../src/telegram/api.js";
 import type { TelegramUpdate } from "../src/telegram/update.js";
 
 const OWNER_ID = 123456789;
-const env = { TELEGRAM_OWNER_ID: String(OWNER_ID) };
+const OWNER_KEY = String(OWNER_ID);
+const env = { TELEGRAM_OWNER_ID: OWNER_KEY };
+const CHAT_ID = 777;
+const CONTEXT: ConversationContext = { ownerId: OWNER_KEY, chatId: CHAT_ID };
 
 function setup() {
   const sendMessage = vi.fn(
@@ -16,8 +21,14 @@ function setup() {
   const setWebhook = vi.fn(async () => {});
   const api: TelegramApi = { sendMessage, setWebhook };
 
-  const respond = vi.fn(async (_chatId: number, _text: string) => "AI answer");
-  const reset = vi.fn(async (_chatId: number) => {});
+  const respond = vi.fn(
+    async (
+      _context: ConversationContext,
+      _text: string,
+      _options?: { updateId?: number; messageId?: number },
+    ) => "AI answer",
+  );
+  const reset = vi.fn(async (_context: ConversationContext) => {});
   const assistant: Assistant = { respond, reset };
 
   const lines: string[] = [];
@@ -38,6 +49,8 @@ function updateFrom(
     omitFrom?: boolean;
     chatType?: string;
     chatId?: number;
+    updateId?: number;
+    messageId?: number;
   } = {},
 ): TelegramUpdate {
   const {
@@ -46,11 +59,13 @@ function updateFrom(
     userId = OWNER_ID,
     omitFrom = false,
     chatType = "private",
-    chatId = 777,
+    chatId = CHAT_ID,
+    updateId = 1,
+    messageId = 1,
   } = overrides;
 
   const message: NonNullable<TelegramUpdate["message"]> = {
-    messageId: 1,
+    messageId,
     chat: { id: chatId, type: chatType },
   };
   if (!omitText) message.text = text;
@@ -58,7 +73,7 @@ function updateFrom(
     message.from = { id: userId, isBot: false, firstName: "Tester" };
   }
 
-  return { updateId: 1, message };
+  return { updateId, message };
 }
 
 describe("update handler", () => {
@@ -67,7 +82,7 @@ describe("update handler", () => {
 
     await handler(updateFrom({ text: "/start" }));
 
-    expect(reset).toHaveBeenCalledWith(777);
+    expect(reset).toHaveBeenCalledWith(CONTEXT);
     expect(respond).not.toHaveBeenCalled();
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith({
@@ -100,11 +115,25 @@ describe("update handler", () => {
 
     await handler(updateFrom({ text: "draft an outreach message" }));
 
-    expect(respond).toHaveBeenCalledWith(777, "draft an outreach message");
+    expect(respond).toHaveBeenCalledWith(CONTEXT, "draft an outreach message", {
+      updateId: 1,
+      messageId: 1,
+    });
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith({
       chatId: 777,
       text: "AI answer",
+    });
+  });
+
+  it("passes the Telegram update and message ids through to the assistant", async () => {
+    const { respond, handler } = setup();
+
+    await handler(updateFrom({ text: "hello", updateId: 555, messageId: 42 }));
+
+    expect(respond).toHaveBeenCalledWith(CONTEXT, "hello", {
+      updateId: 555,
+      messageId: 42,
     });
   });
 
@@ -174,6 +203,103 @@ describe("update handler", () => {
     expect(failure?.code).toBe("timeout");
     expect(failure?.chatId).toBe(777);
     expect(lines.join("\n")).not.toContain("SENSITIVE BRIEF");
+  });
+
+  it("reports a database failure during a turn honestly and logs metadata only", async () => {
+    const { sendMessage, respond, handler, parsed, lines } = setup();
+    respond.mockRejectedValue(
+      new DatabaseError("unavailable", {
+        operation: "appendMessages",
+        attempts: 3,
+        status: 503,
+        cause: new Error("SENSITIVE DB DETAIL"),
+      }),
+    );
+
+    await handler(updateFrom({ text: "SENSITIVE BRIEF", updateId: 99 }));
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const reply = sendMessage.mock.calls[0]![0].text;
+    expect(reply).toContain("memory database");
+    expect(reply).toContain("nothing was saved");
+
+    const failure = parsed().find(
+      (line) => line.message === "assistant database operation failed",
+    );
+    expect(failure?.code).toBe("unavailable");
+    expect(failure?.operation).toBe("appendMessages");
+    expect(failure?.attempts).toBe(3);
+    expect(failure?.status).toBe(503);
+    expect(failure?.updateId).toBe(99);
+    expect(failure?.chatId).toBe(777);
+
+    const allLogs = lines.join("\n");
+    expect(allLogs).not.toContain("SENSITIVE BRIEF");
+    expect(allLogs).not.toContain("SENSITIVE DB DETAIL");
+    expect(allLogs).not.toContain("503 response body");
+  });
+
+  it("maps database credential and schema errors to actionable messages", async () => {
+    const { sendMessage, respond, handler } = setup();
+
+    respond.mockRejectedValueOnce(
+      new DatabaseError("unauthorised", {
+        operation: "getHistory",
+        status: 401,
+      }),
+    );
+    await handler(updateFrom({ text: "hello" }));
+    expect(sendMessage.mock.calls[0]![0].text).toContain(
+      "SUPABASE_SERVICE_ROLE_KEY",
+    );
+
+    respond.mockRejectedValueOnce(
+      new DatabaseError("schema", { operation: "getHistory" }),
+    );
+    await handler(updateFrom({ text: "hello" }));
+    expect(sendMessage.mock.calls[1]![0].text).toContain("migrations");
+
+    respond.mockRejectedValueOnce(
+      new DatabaseError("timeout", { operation: "getHistory", attempts: 3 }),
+    );
+    await handler(updateFrom({ text: "hello" }));
+    expect(sendMessage.mock.calls[2]![0].text).toContain("try again");
+  });
+
+  it("reports a database failure during /start reset without sending onboarding", async () => {
+    const { sendMessage, reset, handler, parsed } = setup();
+    reset.mockRejectedValue(
+      new DatabaseError("connection", {
+        operation: "clearConversation",
+        attempts: 3,
+        cause: new Error("SENSITIVE DB DETAIL"),
+      }),
+    );
+
+    await handler(updateFrom({ text: "/start SENSITIVE", updateId: 12 }));
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const reply = sendMessage.mock.calls[0]![0].text;
+    expect(reply).not.toBe(replies.onboarding);
+    expect(reply).toContain("memory database");
+    expect(reply).toContain("nothing was saved");
+
+    const failure = parsed().find(
+      (line) => line.message === "conversation reset failed",
+    );
+    expect(failure?.code).toBe("connection");
+    expect(failure?.operation).toBe("clearConversation");
+    expect(failure?.attempts).toBe(3);
+    expect(failure?.updateId).toBe(12);
+  });
+
+  it("propagates non-database reset failures", async () => {
+    const { handler, reset } = setup();
+    reset.mockRejectedValueOnce(new Error("unexpected reset bug"));
+
+    await expect(handler(updateFrom({ text: "/start" }))).rejects.toThrow(
+      "unexpected reset bug",
+    );
   });
 
   it("lets Telegram API failures propagate for a webhook 500/retry", async () => {

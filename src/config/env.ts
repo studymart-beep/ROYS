@@ -1,6 +1,90 @@
 import { z } from "zod";
 
 /**
+ * Legacy Supabase service_role keys are JWTs (three base64url segments). New
+ * Supabase projects issue `sb_secret_...` keys instead. Publishable/anon keys
+ * are public and must never be used as backend credentials.
+ */
+function isLegacyServiceRoleJwt(value: string): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 3) return false;
+  if (!parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) return false;
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1]!, "base64url").toString("utf8"),
+    ) as unknown;
+    return (
+      typeof payload === "object" &&
+      payload !== null &&
+      (payload as { role?: unknown }).role === "service_role"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidSupabaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      (url.pathname === "" || url.pathname === "/") &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+const supabaseUrlSchema = z
+  .string()
+  .trim()
+  .min(1, "is required")
+  .refine(
+    isValidSupabaseUrl,
+    "must be an https:// Supabase project URL (for example https://<ref>.supabase.co)",
+  )
+  .transform((value) => value.replace(/\/+$/, ""));
+
+const supabaseServiceRoleKeySchema = z
+  .string()
+  .trim()
+  .min(1, "is required")
+  .superRefine((value, ctx) => {
+    if (value.startsWith("sb_secret_")) {
+      if (/^sb_secret_[A-Za-z0-9_-]{16,}$/.test(value)) return;
+      ctx.addIssue({
+        code: "custom",
+        message: "must be a valid Supabase secret key (sb_secret_...)",
+      });
+      return;
+    }
+
+    if (value.startsWith("sb_publishable_")) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must be a backend secret/service-role key, not a public publishable key",
+      });
+      return;
+    }
+
+    if (value.startsWith("eyJ") && isLegacyServiceRoleJwt(value)) {
+      return;
+    }
+
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "must be a Supabase service-role/secret key (sb_secret_... or a legacy service_role JWT; anon/public keys are rejected)",
+    });
+  });
+
+/**
  * Environment configuration schema.
  *
  * The process fails fast at boot if any required variable is missing or
@@ -87,8 +171,22 @@ const envSchema = z.object({
     .default("gemini-helium"),
 
   /**
-   * Upper bound of persisted conversation messages per chat. Oldest turns
-   * are dropped first, bounding token usage and memory.
+   * Supabase project URL (https://<project-ref>.supabase.co). Backend-only;
+   * used with the service-role/secret key below for persistent storage.
+   */
+  SUPABASE_URL: supabaseUrlSchema,
+
+  /**
+   * Supabase service-role/secret key. Grants privileged backend access and
+   * bypasses RLS, so it is only ever held by the server process - never sent
+   * to Telegram, Gemini or logs.
+   */
+  SUPABASE_SERVICE_ROLE_KEY: supabaseServiceRoleKeySchema,
+
+  /**
+   * Upper bound of persisted conversation messages per chat loaded into
+   * Gemini context. The database retains history; queries return the most
+   * recent N messages, bounding token usage without deleting old records.
    */
   CONVERSATION_MAX_MESSAGES: z.coerce
     .number()

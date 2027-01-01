@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Logger } from "../core/logger.js";
+import { DatabaseError } from "../db/errors.js";
 import type { ToolDeclaration } from "./types.js";
 
 /**
@@ -10,15 +11,28 @@ import type { ToolDeclaration } from "./types.js";
  * defensive: unknown names, invalid arguments and throwing tools all come
  * back as structured errors to the model instead of crashing the request.
  *
- * Business tools (discovery, research, lead qualification, memory) are added
- * in later phases by registering them here - none exist yet.
+ * Business tools are added by registering real implementations here. Memory
+ * tools (remember/recall/archive) are registered in production; discovery,
+ * research and lead-qualification tools are still not implemented.
  */
 
-/** Telegram/Gemini constraint: [a-zA-Z_][a-zA-Z0-9_.:-]* up to 128 chars. */
+/** Telegram/Gemini constraint: [a-zA-Z_][a-zA-Z0-9_.:-]* up to 127 chars. */
 const TOOL_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_.:-]{0,127}$/;
+
+/**
+ * Trusted context supplied by the assistant, never by the model. Tools that
+ * act on the owner's data (such as long-term memory) require `source`.
+ */
+export interface ToolSourceContext {
+  ownerId: string;
+  chatId?: number;
+  updateId?: number;
+  messageId?: number;
+}
 
 export interface ToolContext {
   logger: Logger;
+  source?: ToolSourceContext;
 }
 
 export interface ToolDefinition<TInput = unknown> {
@@ -141,10 +155,17 @@ export async function executeTool(
     return { name: tool.name, ok: true, output };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    context.logger.error("tool execution failed", {
+    const logFields: Record<string, unknown> = {
       toolName: tool.name,
       error: message,
-    });
+    };
+    if (error instanceof DatabaseError) {
+      logFields.code = error.code;
+      logFields.operation = error.operation;
+      logFields.attempts = error.attempts;
+      if (error.status !== undefined) logFields.status = error.status;
+    }
+    context.logger.error("tool execution failed", logFields);
     return { name: tool.name, ok: false, error: `Tool failed: ${message}` };
   }
 }

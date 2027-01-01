@@ -1,16 +1,24 @@
 import { createAssistant } from "./ai/assistant.js";
-import { createInMemoryConversationStore } from "./ai/conversation.js";
 import { createGeminiProvider } from "./ai/gemini.js";
 import { createCurrentTimeTool, createToolRegistry } from "./ai/tools.js";
 import { loadEnv, type Env } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
+import {
+  checkDatabaseConnection,
+  createSupabaseDatabase,
+} from "./db/client.js";
+import { createSupabaseConversationStore } from "./db/conversation-store.js";
+import { DatabaseError, toDatabaseError } from "./db/errors.js";
+import { createMemoryService } from "./memory/service.js";
+import { createSupabaseMemoryStore } from "./memory/store.js";
+import { createMemoryTools } from "./memory/tools.js";
+import { createAppServer } from "./server/app.js";
 import { createTelegramApi } from "./telegram/api.js";
 import { createUpdateHandler } from "./telegram/handler.js";
 import {
   createWebhookHandler,
   TELEGRAM_WEBHOOK_PATH,
 } from "./telegram/webhook.js";
-import { createAppServer } from "./server/app.js";
 
 /** Read the environment or exit with a clear message (no stack trace). */
 function readEnv(): Env {
@@ -28,19 +36,33 @@ const logger = createLogger({ level: env.LOG_LEVEL });
 
 const telegramApi = createTelegramApi({ token: env.TELEGRAM_BOT_TOKEN });
 
-// AI layer: explicit tool registration (nothing runs unless registered
-// here), provider with retries, and a bounded in-memory conversation store
-// that a Supabase implementation can replace later.
-const toolRegistry = createToolRegistry([createCurrentTimeTool()]);
+// Persistent backend storage: Supabase with the service-role/secret key.
+// The key stays server-side and is never logged or sent anywhere else.
+const db = createSupabaseDatabase({
+  url: env.SUPABASE_URL,
+  serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
+});
+
+const conversationStore = createSupabaseConversationStore({
+  db,
+  maxMessages: env.CONVERSATION_MAX_MESSAGES,
+});
+
+const memoryService = createMemoryService({
+  store: createSupabaseMemoryStore({ db }),
+});
+
+// Explicit tool registration: nothing runs unless registered here. Memory
+// tools write only through validated, explicitly confirmed operations.
+const toolRegistry = createToolRegistry([
+  createCurrentTimeTool(),
+  ...createMemoryTools(memoryService),
+]);
 
 const aiProvider = createGeminiProvider({
   apiKey: env.GEMINI_API_KEY,
   model: env.GEMINI_MODEL,
   logger,
-});
-
-const conversationStore = createInMemoryConversationStore({
-  maxMessages: env.CONVERSATION_MAX_MESSAGES,
 });
 
 const assistant = createAssistant({
@@ -72,8 +94,28 @@ server.listen(env.PORT, () => {
     webhookPath: TELEGRAM_WEBHOOK_PATH,
     ownerConfigured: env.TELEGRAM_OWNER_ID.length > 0,
     geminiModel: env.GEMINI_MODEL,
+    persistence: "supabase",
     registeredTools: toolRegistry.size(),
   });
+
+  // Connectivity probe only: log a warning and keep serving if the database
+  // is temporarily unavailable. Requests report failures honestly.
+  void checkDatabaseConnection(db)
+    .then(() => {
+      logger.info("Supabase database connection verified");
+    })
+    .catch((error: unknown) => {
+      const dbError =
+        error instanceof DatabaseError
+          ? error
+          : toDatabaseError(error, "checkDatabaseConnection");
+      logger.warn("Supabase database connectivity check failed", {
+        code: dbError.code,
+        operation: dbError.operation,
+        attempts: dbError.attempts,
+        ...(dbError.status !== undefined ? { status: dbError.status } : {}),
+      });
+    });
 });
 
 function shutdown(signal: NodeJS.Signals): void {
