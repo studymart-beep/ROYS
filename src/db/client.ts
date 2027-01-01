@@ -1,4 +1,9 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  createClient,
+  type SupabaseClient,
+  type WebSocketLikeConstructor,
+} from "@supabase/supabase-js";
+import WebSocket from "ws";
 import { throwIfDatabaseError } from "./errors.js";
 import { withDatabaseRetry, type RetryConfig } from "./retry.js";
 
@@ -36,6 +41,11 @@ export function createSupabaseDatabase(
       detectSessionInUrl: false,
     },
     db: { timeout: timeoutMs },
+    // supabase-js constructs its Realtime client eagerly even though ROYS only
+    // uses PostgREST. Node 20 has no native WebSocket, so supply `ws` there.
+    realtime: {
+      transport: WebSocket as unknown as WebSocketLikeConstructor,
+    },
     ...(options.fetchImpl ? { global: { fetch: options.fetchImpl } } : {}),
   });
 }
