@@ -298,17 +298,17 @@ build` to build, `npm start` to run, `/healthz` as the health check.
 
 ### Required environment variables
 
-| Variable                    | Required | Purpose                                                           |
-| --------------------------- | -------- | ----------------------------------------------------------------- |
-| `TELEGRAM_OWNER_ID`         | yes      | Single authorised Telegram user                                   |
-| `TELEGRAM_BOT_TOKEN`        | yes      | Bot API token (outgoing replies, webhook)                         |
-| `TELEGRAM_WEBHOOK_SECRET`   | yes      | Webhook header secret (`openssl rand -base64 32 \| tr '+/' '-_'`) |
-| `GEMINI_API_KEY`            | yes      | Gemini API key from aistudio.google.com/apikey                    |
-| `GEMINI_MODEL`              | no       | Default `gemini-helium`; any supported Gemini model id            |
-| `CONVERSATION_MAX_MESSAGES` | no       | Conversation cap per chat; default `40`                           |
-| `PUBLIC_BASE_URL`           | script   | https origin, only for webhook registration                       |
-| `NODE_ENV`, `LOG_LEVEL`     | no       | Defaults: `development`, `info`                                   |
-| `PORT`                      | no       | Assigned by Render                                                |
+| Variable                    | Required | Purpose                                                                |
+| --------------------------- | -------- | ---------------------------------------------------------------------- |
+| `TELEGRAM_OWNER_ID`         | yes      | Single authorised Telegram user                                        |
+| `TELEGRAM_BOT_TOKEN`        | yes      | Bot API token (outgoing replies, webhook)                              |
+| `TELEGRAM_WEBHOOK_SECRET`   | yes      | Webhook header secret (`openssl rand -base64 32 \| tr '+/' '-_'`)      |
+| `GEMINI_API_KEY`            | yes      | Gemini API key from aistudio.google.com/apikey (`AIza...` or `AQ....`) |
+| `GEMINI_MODEL`              | no       | Default `gemini-helium`; any supported Gemini model id                 |
+| `CONVERSATION_MAX_MESSAGES` | no       | Conversation cap per chat; default `40`                                |
+| `PUBLIC_BASE_URL`           | script   | https origin, only for webhook registration                            |
+| `NODE_ENV`, `LOG_LEVEL`     | no       | Defaults: `development`, `info`                                        |
+| `PORT`                      | no       | Assigned by Render                                                     |
 
 ## Security rules
 
@@ -322,6 +322,9 @@ build` to build, `npm start` to run, `/healthz` as the health check.
   in logs or error responses.
 - The Gemini API key is validated structurally at boot, only ever sent to
   Google's API endpoint, and never logged, persisted or included in errors.
+  Both documented key shapes are accepted: standard `AIza...` keys and the
+  `AQ....` authorization keys Google has issued by default since 2026-05-28
+  (see <https://ai.google.dev/gemini-api/docs/api-key>).
 
 ## Not implemented yet (by design)
 

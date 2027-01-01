@@ -40,7 +40,7 @@ function friendlyGeminiError(error: GeminiError): string {
     case "server_error":
       return "Gemini returned a server error. Please try again shortly.";
     case "unauthenticated":
-      return "Gemini rejected the configured API key. Check GEMINI_API_KEY in the Render dashboard.";
+      return "Gemini rejected the configured API key. Check GEMINI_API_KEY in the Render dashboard - a newly created authorization key can take up to a minute to activate.";
     case "invalid_request":
       return "Gemini rejected the request as invalid. Check that GEMINI_MODEL names a real model.";
     case "unknown":

@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "../src/config/env.js";
 
+/**
+ * Structurally valid but obviously synthetic key shapes. These are never real
+ * credentials: they only exist so tests can exercise the format rules in
+ * src/config/env.ts without touching a live key.
+ *
+ * Google issues two shapes (https://ai.google.dev/gemini-api/docs/api-key):
+ * standard "AIza..." keys and authorization "AQ...." keys.
+ */
+const STANDARD_KEY = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4o5p6q"; // 39 chars
+const AUTH_KEY = `AQ.${"SyntheticAuthKeyBody_0123456789abcdefghijklmnop"}`;
+
 const valid = {
   TELEGRAM_OWNER_ID: "123456789",
   TELEGRAM_BOT_TOKEN: "123456789:AAHdqTcvCH1vGWJxfSeOFsKhKsQj4j5k2",
   TELEGRAM_WEBHOOK_SECRET: "test_webhook_secret_0123456789",
-  GEMINI_API_KEY: "test_gemini_api_key_0123456789abcdef",
+  GEMINI_API_KEY: STANDARD_KEY,
 };
 
 describe("loadEnv", () => {
@@ -100,9 +111,91 @@ describe("loadEnv", () => {
       expect(() => loadEnv(rest)).toThrow(/GEMINI_API_KEY/);
     });
 
+    it("accepts a standard 'AIza...' key of the documented 39-char length", () => {
+      expect(STANDARD_KEY).toHaveLength(39);
+      const env = loadEnv({ ...valid, GEMINI_API_KEY: STANDARD_KEY });
+      expect(env.GEMINI_API_KEY).toBe(STANDARD_KEY);
+    });
+
+    it("accepts a standard key at the top of the allowed length range", () => {
+      const key = `${STANDARD_KEY}x`; // 40 chars
+      expect(key).toHaveLength(40);
+      expect(loadEnv({ ...valid, GEMINI_API_KEY: key }).GEMINI_API_KEY).toBe(
+        key,
+      );
+    });
+
+    it("accepts an authorization 'AQ....' key (default since 2026-05-28)", () => {
+      expect(AUTH_KEY.startsWith("AQ.")).toBe(true);
+      const env = loadEnv({ ...valid, GEMINI_API_KEY: AUTH_KEY });
+      expect(env.GEMINI_API_KEY).toBe(AUTH_KEY);
+    });
+
+    it("accepts an authorization key whose body contains dots", () => {
+      const key = `AQ.${"a".repeat(20)}.${"b".repeat(20)}`;
+      expect(loadEnv({ ...valid, GEMINI_API_KEY: key }).GEMINI_API_KEY).toBe(
+        key,
+      );
+    });
+
+    it("trims a trailing newline from a pasted key", () => {
+      expect(
+        loadEnv({ ...valid, GEMINI_API_KEY: `${AUTH_KEY}\n` }).GEMINI_API_KEY,
+      ).toBe(AUTH_KEY);
+      expect(
+        loadEnv({ ...valid, GEMINI_API_KEY: `  ${STANDARD_KEY}  ` })
+          .GEMINI_API_KEY,
+      ).toBe(STANDARD_KEY);
+    });
+
     it("rejects a key that is too short", () => {
       expect(() =>
         loadEnv({ ...valid, GEMINI_API_KEY: "short_key_123456789" }),
+      ).toThrow(/GEMINI_API_KEY/);
+    });
+
+    it("rejects an authorization key with too short a body", () => {
+      expect(() => loadEnv({ ...valid, GEMINI_API_KEY: "AQ.abcdef" })).toThrow(
+        /GEMINI_API_KEY/,
+      );
+    });
+
+    it("rejects a bare 'AQ.' prefix", () => {
+      expect(() => loadEnv({ ...valid, GEMINI_API_KEY: "AQ." })).toThrow(
+        /GEMINI_API_KEY/,
+      );
+    });
+
+    it("rejects an authorization key with the wrong prefix", () => {
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_API_KEY: `AZ.${"a".repeat(40)}` }),
+      ).toThrow(/GEMINI_API_KEY/);
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_API_KEY: `AQ_${"a".repeat(40)}` }),
+      ).toThrow(/GEMINI_API_KEY/);
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_API_KEY: `aq.${"a".repeat(40)}` }),
+      ).toThrow(/GEMINI_API_KEY/);
+    });
+
+    it("rejects a standard key that is too short after the AIza prefix", () => {
+      const key = `AIza${"A".repeat(32)}`; // 36 chars, body below minimum
+      expect(key).toHaveLength(36);
+      expect(() => loadEnv({ ...valid, GEMINI_API_KEY: key })).toThrow(
+        /GEMINI_API_KEY/,
+      );
+    });
+
+    it("rejects a standard key that is too long after the AIza prefix", () => {
+      const key = `AIza${"A".repeat(41)}`; // 45 chars
+      expect(() => loadEnv({ ...valid, GEMINI_API_KEY: key })).toThrow(
+        /GEMINI_API_KEY/,
+      );
+    });
+
+    it("rejects a standard key with a corrupted prefix", () => {
+      expect(() =>
+        loadEnv({ ...valid, GEMINI_API_KEY: `AIzb${"A".repeat(35)}` }),
       ).toThrow(/GEMINI_API_KEY/);
     });
 
@@ -115,12 +208,15 @@ describe("loadEnv", () => {
       ).toThrow(/GEMINI_API_KEY/);
     });
 
-    it("accepts a realistic Google API key shape", () => {
-      const env = loadEnv({
-        ...valid,
-        GEMINI_API_KEY: "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4o5p6q",
-      });
-      expect(env.GEMINI_API_KEY.startsWith("AIza")).toBe(true);
+    it("never echoes a rejected key back in the error message", () => {
+      const badKey = "AQ.TO_BE_ECHOED_SECRET_VALUE";
+      try {
+        loadEnv({ ...valid, GEMINI_API_KEY: badKey });
+        expect.unreachable("loadEnv should have thrown");
+      } catch (error) {
+        expect(String(error)).not.toContain(badKey);
+        expect(String(error)).not.toContain("TO_BE_ECHOED_SECRET_VALUE");
+      }
     });
   });
 

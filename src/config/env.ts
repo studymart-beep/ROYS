@@ -56,10 +56,24 @@ const envSchema = z.object({
    * Gemini API key from Google AI Studio. Structural check only; the value
    * is never logged, never written to disk and only ever sent to Google's
    * own API endpoint.
+   *
+   * Google issues two key shapes (https://ai.google.dev/gemini-api/docs/api-key):
+   * - standard keys:    "AIza" + ~35 base64url chars (39 chars total)
+   * - authorization keys: "AQ." + base64url body; these are the default for
+   *   keys created in AI Studio since 2026-05-28 and authenticate as a
+   *   bound service account. The body is passed through to Google untouched,
+   *   so only the prefix, charset and a minimum length are checked here.
+   *
+   * Leading/trailing whitespace is stripped first: pasted keys often carry a
+   * trailing newline, which would otherwise fail validation.
    */
   GEMINI_API_KEY: z
     .string()
-    .regex(/^[A-Za-z0-9_-]{20,}$/, "must be a Gemini API key"),
+    .trim()
+    .regex(/^(?:AIza[A-Za-z0-9_-]{33,40}|AQ\.[A-Za-z0-9._-]{20,})$/, {
+      message:
+        "must be a Gemini API key: standard 'AIza...' (39 chars) or authorization 'AQ....' (from https://aistudio.google.com/apikey)",
+    }),
 
   /**
    * Gemini model id. Verified against the official model docs at the time
