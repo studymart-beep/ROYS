@@ -120,6 +120,20 @@ The service refuses to start with an invalid environment (missing or malformed
 owner id, bot token, webhook secret, Gemini key, Supabase URL or Supabase
 service-role/secret key) and prints the reason without leaking values.
 
+## Render deployment notes
+
+- Render builds with `NODE_ENV=production`; the blueprint installs build-time
+  devDependencies with `npm ci --include=dev` so TypeScript and `@types/ws` are
+  available before `npm run build`.
+- The service runs on Render's Free plan, which spins down after 15 minutes
+  without inbound traffic. A Telegram webhook delivery during spin-down receives
+  HTTP 502 until the service is awake. `.github/workflows/keepalive.yml` pings
+  `/healthz` every 5 minutes to keep the service warm. For guaranteed
+  availability without keep-alive pings, move the service to a paid plan.
+- The Phase 4 migration is deployed via the **Supabase migrations** workflow;
+  if that workflow has never succeeded, run it once with
+  `gh workflow run supabase-migrations.yml` before using the bot.
+
 ## HTTP endpoints
 
 | Method | Path                | Purpose                                  |
