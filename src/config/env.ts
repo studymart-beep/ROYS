@@ -183,6 +183,18 @@ const envSchema = z.object({
     .optional(),
 
   /**
+   * Optional Tavily API key for real web search. When absent, search_web
+   * reports honestly that web search is not configured and invents nothing.
+   * Website research on known public URLs works without this key.
+   */
+  TAVILY_API_KEY: z
+    .string()
+    .trim()
+    .min(8, "must be a Tavily API key")
+    .max(256, "must be a Tavily API key")
+    .optional(),
+
+  /**
    * Supabase project URL (https://<project-ref>.supabase.co). Backend-only;
    * used with the service-role/secret key below for persistent storage.
    */

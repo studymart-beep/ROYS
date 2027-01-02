@@ -32,15 +32,20 @@ describe("Phase 4 migration invariants", () => {
   });
 
   it("creates all four memory tables with UUID primary keys", () => {
+    const phase4Sql = compact(
+      readRepoFile(
+        "supabase/migrations/20270101180323_create_memory_schema.sql",
+      ),
+    );
     for (const table of [
       "conversations",
       "conversation_messages",
       "user_memories",
       "memory_events",
     ]) {
-      expect(compact(migrationSql)).toContain(`create table public.${table} (`);
+      expect(phase4Sql).toContain(`create table public.${table} (`);
     }
-    expect(compact(migrationSql).match(/id uuid primary key/g)).toHaveLength(4);
+    expect(phase4Sql.match(/id uuid primary key/g)).toHaveLength(4);
   });
 
   it("enforces ownership with composite foreign keys and deletion rules", () => {
@@ -119,6 +124,113 @@ describe("model health schema invariants", () => {
   });
 });
 
+describe("Phase 6 schema invariants", () => {
+  it("expands memory kinds and provides an owner-scoped update RPC", () => {
+    const sql = compact(
+      readRepoFile(
+        "supabase/migrations/20270102130000_expand_memory_kinds_and_updates.sql",
+      ),
+    );
+    for (const kind of [
+      "customer",
+      "prospect",
+      "campaign",
+      "offer",
+      "competitor",
+      "market_research",
+      "task_summary",
+    ]) {
+      expect(sql).toContain(`'${kind}'`);
+    }
+    expect(sql).toContain("'updated'");
+    expect(sql).toContain("create or replace function public.update_memory");
+    expect(sql).toContain("security invoker");
+    expect(sql).toContain("revoke all on function public.update_memory");
+    expect(sql).toContain("grant execute on function public.update_memory");
+    expect(sql).toContain("where id = p_memory_id and owner_id = p_owner_id");
+  });
+
+  it("creates CRM and research tables with owner-scoped keys, RLS and provenance", () => {
+    const sql = compact(
+      readRepoFile(
+        "supabase/migrations/20270102131000_create_crm_and_research_schema.sql",
+      ),
+    );
+    for (const table of [
+      "companies",
+      "contacts",
+      "leads",
+      "crm_notes",
+      "lead_activities",
+      "research_sources",
+    ]) {
+      expect(sql).toContain(`create table public.${table} (`);
+      expect(sql).toContain(
+        `alter table public.${table} enable row level security`,
+      );
+      expect(sql).toContain(
+        `revoke all on table public.${table} from public, anon`,
+      );
+      expect(sql).toContain(
+        `grant all privileges on table public.${table} to service_role`,
+      );
+    }
+    expect(sql).toContain("foreign key (lead_id, owner_id)");
+    expect(sql).toContain("foreign key (company_id, owner_id)");
+    expect(sql).toContain("on delete cascade");
+    expect(sql).toContain(
+      "research_sources_owner_url_key unique (owner_id, url)",
+    );
+    expect(sql).toContain("companies_owner_domain_unique");
+    expect(sql).not.toMatch(/create policy [^;]+ to anon/);
+    expect(sql).not.toMatch(/create policy [^;]+ to public/);
+  });
+
+  it("creates the task engine schema with leases, idempotency and service-role RPCs", () => {
+    const sql = compact(
+      readRepoFile(
+        "supabase/migrations/20270102132000_create_task_engine_schema.sql",
+      ),
+    );
+    for (const table of ["tasks", "task_steps", "scheduled_jobs"]) {
+      expect(sql).toContain(`create table public.${table} (`);
+      expect(sql).toContain(
+        `alter table public.${table} enable row level security`,
+      );
+      expect(sql).toContain(
+        `revoke all on table public.${table} from public, anon`,
+      );
+      expect(sql).toContain(
+        `grant all privileges on table public.${table} to service_role`,
+      );
+    }
+    expect(sql).toContain(
+      "tasks_owner_idempotency_key unique (owner_id, idempotency_key)",
+    );
+    expect(sql).toContain(
+      "task_steps_task_index_key unique (task_id, step_index)",
+    );
+    expect(sql).toContain("create or replace function public.claim_next_task");
+    expect(sql).toContain("for update skip locked");
+    expect(sql).toContain(
+      "create or replace function public.extend_task_lease",
+    );
+    expect(sql).toContain(
+      "create or replace function public.claim_due_scheduled_jobs",
+    );
+    expect(sql).toContain("on conflict (owner_id, idempotency_key) do nothing");
+    expect(sql).toContain(
+      "grant execute on function public.claim_next_task(text, text, timestamptz, integer)",
+    );
+    expect(sql).toContain(
+      "grant execute on function public.extend_task_lease(uuid, text, text, timestamptz, integer)",
+    );
+    expect(sql).toContain(
+      "grant execute on function public.claim_due_scheduled_jobs(text, timestamptz, integer)",
+    );
+  });
+});
+
 describe("production wiring invariants", () => {
   it("uses Supabase stores, memory tools and the dynamic Gemini engine in src/index.ts", () => {
     const index = readRepoFile("src/index.ts");
@@ -133,5 +245,48 @@ describe("production wiring invariants", () => {
     expect(index).toContain("formatModelHealthReport");
     expect(index).not.toMatch(/\bcreateInMemoryConversationStore\b/);
     expect(index).not.toMatch(/\bcreateGeminiProvider\b/);
+  });
+
+  it("wires CRM, research, tasks, memory context and integration status into src/index.ts", () => {
+    const index = readRepoFile("src/index.ts");
+    for (const symbol of [
+      "createSupabaseCrmStore",
+      "createCrmService",
+      "createCrmTools",
+      "createSupabaseResearchStore",
+      "createSafeWebFetcher",
+      "createWebSearchProvider",
+      "createResearchService",
+      "createResearchTools",
+      "createSupabaseTaskStore",
+      "createTaskService",
+      "createTaskTools",
+      "createTaskRunner",
+      "createMemoryContextProvider",
+      "createIntegrationStatusTool",
+    ]) {
+      expect(index).toContain(symbol);
+    }
+    expect(index).toContain("contextProvider");
+    expect(index).toContain("taskRunner.start()");
+    expect(index).toContain("taskRunner.stop()");
+    expect(index).toContain("baseToolRegistry");
+    // The runner must receive the base registry without task tools.
+    expect(index).toMatch(/registry:\s*baseToolRegistry/);
+  });
+
+  it("keeps external sends, ad-account actions and payments out of registered tool names", () => {
+    const files = [
+      "src/crm/tools.ts",
+      "src/research/tools.ts",
+      "src/tasks/tools.ts",
+      "src/memory/tools.ts",
+      "src/integrations/status.ts",
+      "src/ai/tools.ts",
+    ];
+    const combined = files.map(readRepoFile).join("\n");
+    expect(combined).not.toMatch(
+      /name:\s*["'](?:send_email|send_message|purchase|create_campaign|update_ad|delete_account)["']/,
+    );
   });
 });

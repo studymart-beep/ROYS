@@ -65,6 +65,11 @@ export interface AssistantDeps {
   registry: ToolRegistry;
   logger: Logger;
   maxToolRounds?: number;
+  /** Optional provider of relevant saved business memory for a turn. */
+  contextProvider?: (
+    context: ConversationContext,
+    text: string,
+  ) => Promise<string | null>;
 }
 
 export interface AssistantTurnOptions {
@@ -117,6 +122,30 @@ export function createAssistant(deps: AssistantDeps): Assistant {
         parts: [{ type: "text", text }],
       };
 
+      let memoryContext: string | null = null;
+      if (deps.contextProvider) {
+        try {
+          const loaded = await deps.contextProvider(context, text);
+          if (loaded !== null && loaded.trim().length > 0) {
+            memoryContext = loaded.trim();
+          }
+        } catch (error) {
+          deps.logger.warn("assistant memory context unavailable", {
+            chatId: context.chatId,
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      }
+      const systemInstruction =
+        memoryContext === null
+          ? ROYS_SYSTEM_INSTRUCTION
+          : [
+              ROYS_SYSTEM_INSTRUCTION,
+              "",
+              "Relevant saved business memories (retrieved from the owner's long-term memory; may be incomplete):",
+              memoryContext,
+            ].join("\n");
+
       const history = await deps.store.getHistory(context);
       const messages: AiMessage[] = [...history, userMessage];
       const taskHint = classifyTaskHint(text);
@@ -137,7 +166,7 @@ export function createAssistant(deps: AssistantDeps): Assistant {
 
       for (let round = 0; round <= maxToolRounds; round += 1) {
         const result = await deps.provider.generate({
-          systemInstruction: ROYS_SYSTEM_INSTRUCTION,
+          systemInstruction,
           messages,
           tools: deps.registry.declarations(),
           taskHint,

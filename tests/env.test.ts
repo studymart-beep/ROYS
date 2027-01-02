@@ -57,7 +57,18 @@ describe("loadEnv", () => {
     expect(env.LOG_LEVEL).toBe("info");
     expect(env.PORT).toBe(3000);
     expect(env.GEMINI_MODEL).toBeUndefined();
+    expect(env.TAVILY_API_KEY).toBeUndefined();
     expect(env.CONVERSATION_MAX_MESSAGES).toBe(40);
+  });
+
+  it("accepts an optional TAVILY_API_KEY and rejects malformed values", () => {
+    expect(
+      loadEnv({ ...valid, TAVILY_API_KEY: "  tvly-synthetic_key_12345  " })
+        .TAVILY_API_KEY,
+    ).toBe("tvly-synthetic_key_12345");
+    expect(() => loadEnv({ ...valid, TAVILY_API_KEY: "short" })).toThrow(
+      /TAVILY_API_KEY/,
+    );
   });
 
   it("fails when TELEGRAM_OWNER_ID is missing", () => {

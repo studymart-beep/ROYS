@@ -4,28 +4,33 @@
 Telegram is the only user interface: the owner talks to ROYS in Telegram, and
 ROYS does the research, qualification and follow-up work behind the scenes.
 
-**Status: Phase 5 - dynamic free-tier Gemini engine + Supabase persistent
-memory.** ROYS discovers every model available to its configured Google AI
-Studio project, verifies free-tier eligibility, text output and function
-calling live, and fails over automatically across the eligible pool with
-persistent health/quota state. Conversation history and controlled long-term
-memory live in Supabase PostgreSQL; memories are written only through explicit,
-validated memory tools (never by copying chat history automatically). Business
-discovery, web research and lead-qualification tools remain intentionally
-unimplemented and are never simulated.
+**Status: Phase 6 - autonomous business operator modules.** ROYS now adds an
+owner-scoped CRM, real public website research (plus optional Tavily web search
+when `TAVILY_API_KEY` is configured), a persistent background task engine with
+scheduled jobs and independent verification, expanded long-term business memory
+with relevant-context retrieval, and an honest integration-status tool - all
+through the existing Telegram bot. The dynamic free-tier Gemini engine, Supabase
+conversation persistence and webhook security are unchanged.
+
+External communications (email/SMS/WhatsApp/third-party Telegram sends), ad
+account changes, publishing and financial actions are **not connected**: no
+such tools exist, owner approval is required for sensitive actions, and ROYS
+reports missing credentials or integrations honestly instead of simulating
+them. No web dashboard or frontend was added.
 
 ## Architecture
 
-| Concern         | Choice                                                                                                                             |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| User interface  | Telegram (single authorised owner)                                                                                                 |
-| Transport       | **Webhooks** (production), verified with a secret token                                                                            |
-| Backend         | Node.js 20+ / TypeScript                                                                                                           |
-| Hosting         | Render (native Node runtime, no Docker)                                                                                            |
-| Database        | Supabase PostgreSQL: conversation history and long-term memory (backend-only service-role/secret key)                              |
-| AI              | Gemini via the official `@google/genai` SDK: dynamic model discovery, live capability/quota verification, health-aware failover    |
-| Source of truth | GitHub (`main`)                                                                                                                    |
-| Migrations      | Versioned SQL in `supabase/migrations/`, deployed automatically by GitHub Actions - **never** manual SQL in the Supabase dashboard |
+| Concern         | Choice                                                                                                                                                                 |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| User interface  | Telegram (single authorised owner)                                                                                                                                     |
+| Transport       | **Webhooks** (production), verified with a secret token                                                                                                                |
+| Backend         | Node.js 20+ / TypeScript                                                                                                                                               |
+| Hosting         | Render (native Node runtime, no Docker)                                                                                                                                |
+| Database        | Supabase PostgreSQL: conversation history, long-term memory, CRM, research sources, task queue/steps/schedules and model health (backend-only service-role/secret key) |
+| AI              | Gemini via the official `@google/genai` SDK: dynamic model discovery, live capability/quota verification, health-aware failover                                        |
+| Background work | In-process task runner with Supabase leases, verified steps, schedules and Telegram progress notifications                                                             |
+| Source of truth | GitHub (`main`)                                                                                                                                                        |
+| Migrations      | Versioned SQL in `supabase/migrations/`, deployed automatically by GitHub Actions - **never** manual SQL in the Supabase dashboard                                     |
 
 Initial authorisation uses a single Telegram owner id from the environment
 (`TELEGRAM_OWNER_ID`). The owner gate lives in one module
@@ -46,7 +51,10 @@ owner-scoped.
 │   └── migrations/
 │       ├── README.md             # migration rules + schema summary
 │       ├── 20270101180323_create_memory_schema.sql
-│       └── 20270102120000_create_model_health_schema.sql
+│       ├── 20270102120000_create_model_health_schema.sql
+│       ├── 20270102130000_expand_memory_kinds_and_updates.sql
+│       ├── 20270102131000_create_crm_and_research_schema.sql
+│       └── 20270102132000_create_task_engine_schema.sql
 ├── src/
 │   ├── ai/
 │   │   ├── assistant.ts           # conversation + bounded tool loop + task hints
@@ -57,23 +65,46 @@ owner-scoped.
 │   │   ├── model-errors.ts        # failure classification, cooldowns, exhaustion error
 │   │   ├── model-health.ts        # health records + JSON/plain-text reports
 │   │   ├── quota.ts               # 429 quota/paid-only parsing + Pacific reset helpers
-│   │   ├── system-prompt.ts       # ROYS system instructions + memory rules
+│   │   ├── system-prompt.ts       # ROYS system instructions, honesty/approval rules
 │   │   ├── tools.ts               # explicit tool registry + safe execution
 │   │   └── types.ts               # provider-neutral AI types
 │   ├── config/env.ts              # Zod-validated environment (fail fast)
 │   ├── core/owner.ts              # single-owner authorisation gate
 │   ├── core/logger.ts             # structured JSON logger
+│   ├── crm/
+│   │   ├── types.ts               # companies, contacts, leads, notes, activities
+│   │   ├── normalize.ts           # domain/email/phone/website/URL normalisation
+│   │   ├── service.ts             # validation, dedupe, stage history, follow-ups
+│   │   └── tools.ts               # 12 owner-scoped CRM tools
 │   ├── db/
 │   │   ├── client.ts              # backend-only Supabase client + connectivity probe
 │   │   ├── conversation-store.ts  # Supabase conversation/message persistence
+│   │   ├── crm-store.ts           # owner-filtered CRM + provenance persistence
 │   │   ├── errors.ts              # DatabaseError, classification, sanitisation
 │   │   ├── model-health-store.ts  # Supabase health/quota state persistence
+│   │   ├── research-store.ts      # research source provenance persistence
+│   │   ├── task-store.ts          # task/steps/schedules + lease/idempotency RPCs
 │   │   └── retry.ts               # bounded exponential backoff + jitter
+│   ├── integrations/
+│   │   └── status.ts              # honest capability/unavailable-action report tool
 │   ├── memory/
 │   │   ├── types.ts               # memory kinds, records, store/service contracts
 │   │   ├── service.ts             # Zod validation, ids, idempotent event keys
-│   │   ├── store.ts               # Supabase RPC + owner-filtered recall/archive
-│   │   └── tools.ts               # remember/recall/archive assistant tools
+│   │   ├── store.ts               # Supabase RPC + owner-filtered recall/archive/update
+│   │   ├── context.ts             # relevant-memory context provider for AI turns
+│   │   └── tools.ts               # remember/recall/update/archive tools
+│   ├── research/
+│   │   ├── types.ts               # research errors, pages, sources, providers
+│   │   ├── fetcher.ts             # SSRF-safe public URL validation + bounded fetch
+│   │   ├── extract.ts             # factual HTML text/contact/marketing extraction
+│   │   ├── search.ts              # optional Tavily provider (honest when unconfigured)
+│   │   ├── service.ts             # analysis/search orchestration + provenance
+│   │   └── tools.ts               # research_website/search_web/list_research_sources
+│   ├── tasks/
+│   │   ├── types.ts               # task/step/schedule/store/service contracts
+│   │   ├── service.ts             # validation, idempotent creation, cancellation
+│   │   ├── runner.ts              # planner/executor/verifier, leases, retries
+│   │   └── tools.ts               # 7 task/schedule management tools
 │   ├── server/app.ts              # HTTP server: /healthz + /webhook/telegram
 │   ├── telegram/
 │   │   ├── api.ts                 # Bot API client (fetch-based, no deps)
@@ -83,11 +114,10 @@ owner-scoped.
 │   │   ├── format.ts              # 4096-char message chunking
 │   │   └── set-webhook.ts         # one-time webhook registration script
 │   └── index.ts                   # boot: validate env, wire Supabase, listen
-├── tests/                         # Vitest: env, owner, logger, update, api,
-│                                  # webhook (unit + HTTP), handler, health,
-│                                  # gemini (mocked), assistant, tools,
-│                                  # conversation, error mapping/retry, Supabase
-│                                  # conversation/memory stores, memory tools,
+├── tests/                         # Vitest (mocked/fake Supabase only): env,
+│                                  # webhook, handler, health, gemini, assistant,
+│                                  # tools, memory + context, CRM, research,
+│                                  # tasks + runner, integration status,
 │                                  # persistence integration, schema invariants
 ├── render.yaml                    # Render Blueprint
 ├── .env.example                   # placeholders only - never real values
@@ -107,9 +137,12 @@ npm run dev               # http://127.0.0.1:3000/healthz
 ```
 
 The Supabase schema must already be applied (via the migration workflow) before
-the local service can persist conversations or memories. The startup probe logs
-a warning if the database is unreachable or the schema is missing, and requests
-then fail honestly instead of pretending data was saved.
+the local service can persist conversations, memories, CRM records, research
+sources or background tasks. The startup probe logs a warning if the database
+is unreachable or the schema is missing, and requests then fail honestly instead
+of pretending data was saved. `TAVILY_API_KEY` is optional; without it website
+research still works on known public URLs while `search_web` reports honestly
+that web search is not configured.
 
 Scripts:
 
@@ -143,9 +176,13 @@ service-role/secret key) and prints the reason without leaking values.
   from GitHub Actions as an external backup. Keeping a Free instance awake uses
   nearly all of the monthly 750 free instance hours. For guaranteed availability
   without keep-alive pings, move the service to a paid plan.
-- The Phase 4 migration is deployed via the **Supabase migrations** workflow;
+- All migrations (Phase 4 memory, Phase 5 model health, Phase 6 memory/CRM/
+  research/task engine) are deployed via the **Supabase migrations** workflow;
   if that workflow has never succeeded, run it once with
   `gh workflow run supabase-migrations.yml` before using the bot.
+- `TAVILY_API_KEY` is optional in Render. Add it in the Render dashboard
+  (`sync: false`) to enable real web search; otherwise ROYS keeps `search_web`
+  honestly unavailable.
 
 ## HTTP endpoints
 
@@ -173,17 +210,21 @@ service-role/secret key) and prints the reason without leaking values.
 
 ### Replies
 
-| Input from owner | Reply                                     |
-| ---------------- | ----------------------------------------- |
-| `/start`         | Conversation reset, then onboarding text  |
-| Any other text   | Gemini's answer, chunked to <= 4096 chars |
+| Input from owner           | Reply                                     |
+| -------------------------- | ----------------------------------------- |
+| `/start`                   | Conversation reset, then onboarding text  |
+| `/modelhealth` (`/models`) | Internal Gemini model-pool health report  |
+| Any other text             | Gemini's answer, chunked to <= 4096 chars |
+
+The background task runner also sends progress, retry, failure and verified
+completion notifications to the task's owner chat (the chat that created it).
 
 Errors from the Telegram API propagate so the webhook answers `500` and
 Telegram retries the update. Gemini and database failures are reported to the
 owner with honest, code-specific messages - never a fabricated answer and never
 a claim that something was saved when it was not.
 
-## Persistent memory (Phase 4)
+## Persistent memory
 
 ### Database schema and security
 
@@ -211,11 +252,13 @@ turns, dedupe keys and events. Updating a conversation or memory refreshes
 
 RLS is enabled on all four tables. Policies only allow `authenticated` rows
 whose `owner_id` matches `auth.uid()`; there are **no anon policies**, and table
-grants for `public`/`anon` are revoked. The atomic `remember_memory` and
-`archive_memory` RPCs are `security invoker` and executable only by
-`service_role`. The Render backend uses the service-role/secret key (which
-bypasses RLS) but still filters every query explicitly by `owner_id` and
-validates the owner id on returned rows.
+grants for `public`/`anon` are revoked. The atomic `remember_memory`,
+`archive_memory` and Phase 6 `update_memory` RPCs are `security invoker` and
+executable only by `service_role`. The Render backend uses the service-role/
+secret key (which bypasses RLS) but still filters every query explicitly by
+`owner_id` and validates the owner id on returned rows. The Phase 6 migration
+adds business memory kinds (`customer`, `prospect`, `campaign`, `offer`,
+`competitor`, `market_research`, `task_summary`) and the `updated` event type.
 
 ### Conversation memory
 
@@ -238,10 +281,11 @@ validates the owner id on returned rows.
 Long-term memory is deliberately separate from raw conversation history:
 
 - Saved only through explicit, validated tools: `remember_memory`,
-  `recall_memory` and `archive_memory` (plus the existing `get_current_time`).
+  `recall_memory`, `update_memory` and `archive_memory`.
 - Supported kinds: `instruction`, `preference`, `business_info`, `decision`,
-  `strategy`, `lead`, `outreach_draft`, `outreach_outcome`,
-  `research_finding`.
+  `strategy`, `lead`, `outreach_draft`, `outreach_outcome`, `research_finding`,
+  `customer`, `prospect`, `campaign`, `offer`, `competitor`, `market_research`
+  and `task_summary`.
 - No automatic sentence-level extraction: ordinary chat is never copied into
   long-term memory. The system prompt requires an explicit owner request or
   confirmation before saving.
@@ -250,10 +294,18 @@ Long-term memory is deliberately separate from raw conversation history:
   one transaction; retries with the same idempotency key or dedupe key cannot
   duplicate data. Reusing a `dedupe_key` updates/reactivates the existing item.
 - Recall is owner-scoped, optionally filtered by kind/text/limit/archived
-  state, and returns memories newest-updated first. Archive deactivates one
-  memory and records an idempotent event.
+  state, and returns memories newest-updated first. `update_memory` corrects one
+  owned memory's kind/title/content/status/metadata/dedupe key and writes an
+  idempotent `updated` event. Archive deactivates one memory and records an
+  idempotent event.
 - The owner id comes from the trusted Telegram handler context, never from
   model-supplied arguments; extra owner fields from the model are ignored.
+- On each interactive turn the assistant automatically retrieves up to 8
+  relevant active memories (keyword/recency-scored in Supabase) and appends
+  them to the system instruction; the background task runner injects relevant
+  memory into planning/step prompts. Memory retrieval failures are logged and
+  degraded gracefully without blocking an answer; an empty result is never
+  treated as proof that nothing was saved.
 
 ### Reliability and error handling
 
@@ -270,6 +322,107 @@ Long-term memory is deliberately separate from raw conversation history:
   report failures honestly.
 - Conversations and memories survive Render restarts because all state lives in
   Supabase.
+
+## Business operator modules (Phase 6)
+
+All Phase 6 tables are owner-scoped in Supabase with composite owner foreign
+keys, RLS enabled with owner-only `authenticated` policies and no `anon`/`public`
+policies; the Render backend uses the service-role/secret key and still filters
+every query by `owner_id`. They are created by the three Phase 6 migrations
+listed in `supabase/migrations/README.md`. Tool execution always receives
+`ownerId`/`chatId` from trusted assistant context, never from model arguments.
+
+### CRM
+
+- Stores only facts supplied by the owner or fetched by real research tools:
+  companies, contacts, leads, CRM notes and lead activity history.
+- `src/crm/normalize.ts` normalizes domains/websites/emails/phones/source URLs
+  (rejecting non-http(s) websites, credentials in URLs and malformed values).
+  Per-owner dedupe prevents duplicate companies by domain and duplicate
+  contacts by email/phone while allowing records without those identifiers.
+- Leads carry pipeline stage (`new`, `researching`, `qualified`, `contacted`,
+  `follow_up`, `meeting`, `proposal`, `negotiation`, `won`, `lost`),
+  score/priority, qualification summary/JSONB, source URLs, optional owner-
+  scoped dedupe key, `next_follow_up_at` and `last_contacted_at`. Updates record
+  append-only activities (`created`, `updated`, `stage_changed`, `note_added`,
+  `contacted`, `follow_up_scheduled`).
+- 12 tools: `create_company`, `update_company`, `search_companies`,
+  `create_contact`, `update_contact`, `search_contacts`, `create_lead`,
+  `update_lead`, `get_lead`, `search_leads`, `add_crm_note`, `list_crm_notes`.
+- Source provenance (`source_urls`) is retained on companies, contacts and
+  leads. Search/creation never fabricates missing details, emails or scores;
+  the system prompt forbids marking a lead as contacted unless the owner
+  confirms it happened.
+
+### Research
+
+- `research_website` fetches a real public `http(s)` URL through a safe fetcher:
+  DNS lookup rejects private/loopback/link-local/reserved addresses, every
+  redirect hop is revalidated against the same policy, redirects/timeouts/
+  response size/content-types are bounded, and credentials/non-standard ports
+  are rejected.
+- `src/research/extract.ts` strips scripts/styles and extracts factual page
+  fields: title, meta description, headings, visible text, normalized links,
+  publicly listed emails/phones, and marketing-presence signals (HTTPS, mobile
+  viewport, meta description, forms, social links, call-to-action text and
+  detected Meta/Google/TikTok/LinkedIn ad pixels).
+- Every fetched page or search result is stored in `research_sources` with
+  owner-scoped URL uniqueness, title/summary, retrieval timestamp, HTTP status,
+  content SHA-256 and metadata (`kind`, provider, requested/final URL).
+- `search_web` uses Tavily only when `TAVILY_API_KEY` is configured. Without a
+  key it fails honestly with a clear error and stores nothing; it never invents
+  results. `list_research_sources` returns stored provenance.
+- 3 tools: `research_website`, `search_web`, `list_research_sources`.
+
+### Background tasks and schedules
+
+- Persistent Supabase-backed queue (`tasks`, `task_steps`, `scheduled_jobs`)
+  survives Render restarts. The runner is started and stopped with the web
+  server and polls every 15 seconds by default; tasks are claimed atomically
+  via `claim_next_task` with a 5-minute lease (`for update skip locked`), and
+  leases are renewed around model/tool calls.
+- Expired leases are recovered: still-recoverable tasks are requeued and their
+  interrupted running steps reset to pending; tasks with no attempts left are
+  marked failed. `extend_task_lease` returns false if the task was cancelled or
+  claimed by another worker, causing the stale worker to abandon silently.
+- For a claimed task the runner loads relevant memory, asks the AI for a JSON
+  plan of 1-8 concrete steps (saved on the task), executes each step with the
+  real base tool registry in a bounded tool loop (5 rounds), and records step
+  outputs/errors/attempts. Completed/skipped steps and existing plans are reused
+  on resume.
+- An independent verifier model call checks the recorded step outputs against
+  the objective. Only `VERDICT: PASS` marks the task completed with a result
+  summary/details; `VERDICT: FAIL` marks it failed directly; malformed
+  verification is treated as a recoverable failure.
+- Recoverable failures requeue with exponential backoff
+  `min(10 min, 30 s * 2^(attempt-1))` until `max_attempts`. Progress, retries,
+  failures, verification failures and completions are sent to the task's
+  originating Telegram chat; notification failures are logged and never break
+  execution.
+- `scheduled_jobs` supports `once`, `interval`, `daily` and `weekly` recurrence.
+  Each runner tick atomically converts due active jobs into queued tasks using
+  deterministic `schedule:<jobId>:<epoch>` idempotency keys, advances recurring
+  jobs (jumping forward over missed slots) and completes one-off jobs.
+- 7 assistant tools: `create_task`, `list_tasks`, `get_task`, `cancel_task`,
+  `schedule_task`, `list_scheduled_jobs`, `update_scheduled_job_status`. The
+  background runner receives the base registry **without task tools** so a task
+  cannot recursively create tasks or schedules.
+
+### Integration status, approvals and honest boundaries
+
+- `get_integration_status` reports configured capabilities (Telegram owner chat,
+  free-tier model pool, Supabase persistence, memory, CRM, website research,
+  optional web search, tasks/schedules) and explicitly lists unavailable
+  actions.
+- External sends (email/SMS/WhatsApp/third-party Telegram), publishing, web
+  forms, financial commitments/purchases, destructive external operations and
+  Meta/TikTok ad-account changes have **no tools** and cannot be executed.
+  Campaign/offer planning can only use real memory and owner input; ROYS drafts
+  plans for the owner to execute manually until an authorised integration is
+  connected.
+- Owner approval is required before any financial commitment, destructive
+  operation or sensitive external communication. Secrets and internal
+  configuration are never exposed in Telegram replies, logs or reports.
 
 ## Gemini AI integration
 
@@ -327,11 +480,14 @@ exact `{"status":"ok"}` liveness response.
 ### System instructions
 
 `src/ai/system-prompt.ts` defines ROYS as Royce Marketing's private
-client-acquisition assistant: what it may help with, an explicit honesty rule
-(never invent leads, research, statistics or client information), the fact
-that discovery tools are not connected yet, strict long-term memory rules, and
-plain-text Telegram style. It contains no secrets, no owner id and no
-configuration values.
+client-acquisition assistant and business operator: what it may help with, an
+explicit honesty rule (never invent leads, contacts, research, statistics or
+client information, and state plainly when an integration is unavailable),
+strict long-term memory rules, the requirement for owner approval before any
+financial commitment, destructive operation or sensitive external
+communication, guidance on the CRM/research/task tools, and plain-text
+Telegram style. It contains no secrets, no owner id and no configuration
+values.
 
 ### Tool calling (safe by construction)
 
@@ -342,24 +498,44 @@ configuration values.
   execution. Unknown names, invalid arguments and throwing tools all come back
   to the model as structured errors instead of failing the request.
 - The loop is bounded (`maxToolRounds`) so a tool-hungry model cannot spin.
-- **Four tools exist today:** `get_current_time` (real time),
-  `remember_memory`, `recall_memory` and `archive_memory`. Business discovery,
-  web research and lead-qualification tools are still **not implemented** -
-  they will be added by registering real implementations here in a later
-  phase.
+- **28 interactive tools are registered** in production:
+  - current time: `get_current_time`;
+  - memory (4): `remember_memory`, `recall_memory`, `update_memory`,
+    `archive_memory`;
+  - CRM (12): `create_company`, `update_company`, `search_companies`,
+    `create_contact`, `update_contact`, `search_contacts`, `create_lead`,
+    `update_lead`, `get_lead`, `search_leads`, `add_crm_note`,
+    `list_crm_notes`;
+  - research (3): `research_website`, `search_web`, `list_research_sources`;
+  - tasks and schedules (7): `create_task`, `list_tasks`, `get_task`,
+    `cancel_task`, `schedule_task`, `list_scheduled_jobs`,
+    `update_scheduled_job_status`;
+  - integration status: `get_integration_status`.
+- The background task runner receives the base registry **without** the 7 task
+  tools, so a background task cannot recursively create or schedule tasks.
 - Tool execution receives trusted source context (`ownerId`, `chatId`,
   Telegram update/message ids) from the handler, never from model arguments.
+- No tool sends email/SMS/WhatsApp/third-party Telegram messages, publishes
+  content, changes ad accounts, makes purchases or performs destructive
+  external actions.
 
 ### Privacy
 
 - Sent to Gemini: the system instruction, the conversation text for that
-  chat, and tool declarations/results.
-- Stored in Supabase: conversation messages and explicitly saved long-term
-  memories (with source references), all owner-scoped.
-- Never sent to Gemini or Telegram: Supabase URL/key, bot token, webhook
-  secret, Gemini API key, environment values.
+  chat, relevant retrieved long-term memories, background task objectives/step
+  outputs, and tool declarations/results.
+- Sent to other external services: only public URLs fetched by
+  `research_website`, and search queries sent to Tavily when `TAVILY_API_KEY`
+  is configured. No other outbound calls exist.
+- Stored in Supabase: conversation messages, explicitly saved long-term
+  memories (with source references), CRM records, stored research-source
+  provenance, tasks/steps/schedules and model health/quota state, all
+  owner-scoped except project-scoped model health.
+- Never sent to Gemini, Telegram or research providers: Supabase URL/key, bot
+  token, webhook secret, Gemini API key, Tavily key or environment values.
 - Logs contain ids, counts, durations and error codes - never message content,
-  memory content, raw database errors or credentials.
+  memory content, CRM content, research content, raw database errors or
+  credentials.
 
 ### Timeouts, retries and structured errors
 
@@ -390,9 +566,12 @@ preservation across model switches, all-models-unavailable diagnostics, quota
 state persistence and Pacific-midnight resets, health reports, retry/backoff
 behaviour, error classification and sanitisation, the tool loop, conversation
 persistence/ordering/idempotency, long-term memory
-validation/storage/retrieval, owner isolation, restart persistence, duplicate
-Telegram updates, database outages, chunking, log redaction and schema/wiring
-invariants.
+validation/storage/retrieval/update and automatic context injection, CRM
+normalisation/dedupe/pipeline history/owner isolation, research SSRF checks,
+HTML extraction, optional Tavily search and provenance, background task
+planning/tool execution/verification/retries/leases/schedules and failure
+tolerance, integration status reporting, duplicate Telegram updates, database
+outages, chunking, log redaction and schema/wiring invariants.
 
 ## Testing the webhook locally
 
@@ -426,11 +605,16 @@ The **Supabase migrations** workflow then validates `supabase/config.jsonc`,
 checks migration file naming, links the project and runs
 `supabase db push --remote`. Already-applied migrations are tracked in the
 remote `supabase_migrations.schema_migrations` history table, so pushes are
-idempotent. The Phase 4 migration
-(`20270101180323_create_memory_schema.sql`) and Phase 5 model-health migration
-(`20270102120000_create_model_health_schema.sql`) are deployed this way. The
+idempotent. All migrations are deployed this way: Phase 4 memory
+(`20270101180323_create_memory_schema.sql`), Phase 5 model health
+(`20270102120000_create_model_health_schema.sql`), and Phase 6 memory kinds +
+`update_memory`, CRM/research, and task engine
+(`20270102130000_...`, `20270102131000_...`, `20270102132000_...`). The
 `gemini_model_health` table is backend-only (service_role), keyed by
-`model_id`, with RLS enabled and no anon/authenticated policies.
+`model_id`, with RLS enabled and no anon/authenticated policies. Phase 6
+CRM/research/task tables have owner-only `authenticated` policies, no
+anon/public policies, and `service_role`-only mutation/claim RPCs; see
+`supabase/migrations/README.md` for the full summary.
 
 Rules:
 
@@ -463,7 +647,8 @@ build` to build, `npm start` to run, `/healthz` as the health check.
 3. Enter the environment values in the Render dashboard (marked `sync: false`
    in `render.yaml`): `TELEGRAM_OWNER_ID`, `TELEGRAM_BOT_TOKEN`,
    `TELEGRAM_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `SUPABASE_URL` and
-   `SUPABASE_SERVICE_ROLE_KEY` are required; the rest are optional.
+   `SUPABASE_SERVICE_ROLE_KEY` are required; `TAVILY_API_KEY` is optional
+   (enables real web search) and the rest have defaults.
 4. Render sets `PORT` automatically; the server reads it.
 5. After the first deploy, register the webhook (from your machine, using the
    same env values):
@@ -485,6 +670,7 @@ build` to build, `npm start` to run, `/healthz` as the health check.
 | `GEMINI_API_KEY`            | yes      | Gemini API key from aistudio.google.com/apikey (`AIza...` or `AQ....`)                                                    |
 | `SUPABASE_URL`              | yes      | Supabase project URL `https://<project-ref>.supabase.co` (root path only)                                                 |
 | `SUPABASE_SERVICE_ROLE_KEY` | yes      | Backend service-role/secret key (`sb_secret_...` or legacy `service_role` JWT; not anon)                                  |
+| `TAVILY_API_KEY`            | no       | Optional Tavily API key for real web search; when unset `search_web` honestly reports it is not configured                |
 | `GEMINI_MODEL`              | no       | Optional preferred-model ranking hint only; the engine discovers and verifies all eligible free-tier models automatically |
 | `CONVERSATION_MAX_MESSAGES` | no       | Default `40`; newest messages loaded into Gemini context per chat (DB keeps all)                                          |
 | `PUBLIC_BASE_URL`           | script   | https origin, only for webhook registration                                                                               |
@@ -510,22 +696,36 @@ build` to build, `npm start` to run, `/healthz` as the health check.
   validated structurally at boot; public `sb_publishable_...` keys, anon JWTs,
   wrong-role JWTs and malformed keys are rejected without echoing the value.
 - Supabase credentials are held only by the backend process, never sent to
-  Telegram/Gemini, and never logged. RLS is enabled on all memory tables with
-  owner-only authenticated policies and no anon policies; the backend
-  service-role key remains server-side and queries still filter by `owner_id`.
-- Database errors are sanitised; raw Postgres/PostgREST detail is not logged or
-  returned to Telegram.
+  Telegram/Gemini, and never logged. RLS is enabled on all memory, CRM,
+  research and task tables with owner-only authenticated policies and no anon
+  policies; the backend service-role key remains server-side and queries still
+  filter by `owner_id`.
+- Public URL research validates DNS and every redirect hop to block
+  loopback/private/link-local/reserved targets, rejects URL credentials and
+  non-standard ports, and bounds redirects, timeouts and response size.
+- Database errors and research fetch/search errors are sanitised; raw
+  Postgres/PostgREST detail and credentials are not logged or returned to
+  Telegram.
+- No external-send, purchasing, ad-account or destructive tools exist in the
+  registry; the system prompt requires owner approval for such actions and the
+  model cannot bypass the registry.
 
 ## Not implemented yet (by design)
 
-- Business discovery, web research and lead-qualification tools - the
-  tool-calling architecture exists, and only the current-time and explicit
-  memory tools are registered.
 - Automatic memory extraction or semantic/vector memory search - long-term
-  memory is explicit, validated, auditable and keyword-filterable by kind/text.
+  memory is explicit, validated, auditable and keyword-filterable (plus
+  keyword/recency context retrieval).
 - Multi-user authorisation (structure and schema are owner-scoped; the current
   gate remains single-owner).
-- Background workers, scheduled jobs or outreach automation.
+- Real external communications, publishing, payments/purchases and Meta/TikTok
+  ad-account actions - these require owner-authorised integrations and
+  credentials, which are not connected. ROYS plans and drafts only and reports
+  the missing integration honestly.
+- Real web search until `TAVILY_API_KEY` is configured.
+- A web dashboard or any frontend (Telegram remains the only interface).
+- Distributed/multi-worker task execution or external cron - the background
+  runner is in-process on the single Render service (persistent state and
+  leases live in Supabase, so it survives restarts on the same service).
 
 ## License
 

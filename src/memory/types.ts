@@ -16,6 +16,13 @@ export const MEMORY_KINDS = [
   "outreach_draft",
   "outreach_outcome",
   "research_finding",
+  "customer",
+  "prospect",
+  "campaign",
+  "offer",
+  "competitor",
+  "market_research",
+  "task_summary",
 ] as const;
 
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -74,6 +81,18 @@ export interface ArchiveMemoryRecord {
   eventIdempotencyKey: string;
 }
 
+export interface UpdateMemoryRecord {
+  ownerId: string;
+  memoryId: string;
+  kind?: MemoryKind;
+  content?: string;
+  title?: string;
+  status?: string;
+  metadata?: Record<string, unknown>;
+  dedupeKey?: string;
+  eventIdempotencyKey: string;
+}
+
 /**
  * Storage abstraction. The production implementation is Supabase-backed;
  * keeping the service dependent on this interface makes memory validation
@@ -83,6 +102,7 @@ export interface MemoryStore {
   remember(input: RememberMemoryRecord): Promise<MemoryRecord>;
   recall(query: RecallMemoryQuery): Promise<MemoryRecord[]>;
   archive(input: ArchiveMemoryRecord): Promise<MemoryRecord | null>;
+  update(input: UpdateMemoryRecord): Promise<MemoryRecord | null>;
 }
 
 export interface MemoryService {
@@ -94,6 +114,8 @@ export interface MemoryService {
   ): Promise<MemoryRecord>;
   /** Retrieve active (or optionally archived) memories for one owner. */
   recall(ownerId: string, query?: unknown): Promise<MemoryRecord[]>;
+  /** Correct/update one memory owned by the given owner; null if not found. */
+  update(ownerId: string, input: unknown): Promise<MemoryRecord | null>;
   /** Archive one memory owned by the given owner; null when not found. */
   archive(ownerId: string, memoryId: string): Promise<MemoryRecord | null>;
 }

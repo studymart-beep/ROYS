@@ -3,22 +3,36 @@ import { createGeminiEngine } from "./ai/model-engine.js";
 import { createCurrentTimeTool, createToolRegistry } from "./ai/tools.js";
 import { loadEnv, type Env } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
+import { createCrmService } from "./crm/service.js";
+import { createCrmTools } from "./crm/tools.js";
 import {
   checkDatabaseConnection,
   createSupabaseDatabase,
 } from "./db/client.js";
 import { createSupabaseConversationStore } from "./db/conversation-store.js";
+import { createSupabaseCrmStore } from "./db/crm-store.js";
 import { DatabaseError, toDatabaseError } from "./db/errors.js";
 import { createSupabaseModelHealthStore } from "./db/model-health-store.js";
+import { createSupabaseResearchStore } from "./db/research-store.js";
+import { createSupabaseTaskStore } from "./db/task-store.js";
+import { createIntegrationStatusTool } from "./integrations/status.js";
+import { createMemoryContextProvider } from "./memory/context.js";
 import { createMemoryService } from "./memory/service.js";
 import { createSupabaseMemoryStore } from "./memory/store.js";
 import { createMemoryTools } from "./memory/tools.js";
+import { createSafeWebFetcher } from "./research/fetcher.js";
+import { createWebSearchProvider } from "./research/search.js";
+import { createResearchService } from "./research/service.js";
+import { createResearchTools } from "./research/tools.js";
 import { createAppServer } from "./server/app.js";
 import {
   DEFAULT_KEEPALIVE_INTERVAL_MS,
   startSelfKeepAlive,
   type SelfKeepAlive,
 } from "./server/keepalive.js";
+import { createTaskRunner } from "./tasks/runner.js";
+import { createTaskService } from "./tasks/service.js";
+import { createTaskTools } from "./tasks/tools.js";
 import { createTelegramApi } from "./telegram/api.js";
 import { createUpdateHandler } from "./telegram/handler.js";
 import {
@@ -57,13 +71,24 @@ const conversationStore = createSupabaseConversationStore({
 const memoryService = createMemoryService({
   store: createSupabaseMemoryStore({ db }),
 });
+const memoryContext = createMemoryContextProvider(memoryService);
 
-// Explicit tool registration: nothing runs unless registered here. Memory
-// tools write only through validated, explicitly confirmed operations.
-const toolRegistry = createToolRegistry([
-  createCurrentTimeTool(),
-  ...createMemoryTools(memoryService),
-]);
+const crmService = createCrmService(createSupabaseCrmStore({ db }));
+
+const researchStore = createSupabaseResearchStore({ db });
+const researchSearchProvider = createWebSearchProvider({
+  ...(env.TAVILY_API_KEY !== undefined
+    ? { tavilyApiKey: env.TAVILY_API_KEY }
+    : {}),
+});
+const researchService = createResearchService({
+  store: researchStore,
+  fetcher: createSafeWebFetcher(),
+  searchProvider: researchSearchProvider,
+});
+
+const taskStore = createSupabaseTaskStore({ db });
+const taskService = createTaskService(taskStore);
 
 const aiProvider = createGeminiEngine({
   apiKey: env.GEMINI_API_KEY,
@@ -74,11 +99,47 @@ const aiProvider = createGeminiEngine({
   healthStore: createSupabaseModelHealthStore({ db }),
 });
 
+// Explicit tool registration: nothing runs unless registered here. Task tools
+// are only registered for the interactive assistant; the background runner
+// receives the base registry so a task cannot recursively create tasks.
+const baseToolDefinitions = [
+  createCurrentTimeTool(),
+  ...createMemoryTools(memoryService),
+  ...createCrmTools(crmService),
+  ...createResearchTools(researchService),
+  createIntegrationStatusTool({
+    modelHealth: () => aiProvider.getModelHealthReport(),
+    webSearchConfigured: researchSearchProvider.configured,
+    webSearchProvider: researchSearchProvider.name,
+    crmConfigured: true,
+    tasksConfigured: true,
+    memoryConfigured: true,
+  }),
+];
+const baseToolRegistry = createToolRegistry(baseToolDefinitions);
+const toolRegistry = createToolRegistry([
+  ...baseToolDefinitions,
+  ...createTaskTools(taskService),
+]);
+
 const assistant = createAssistant({
   provider: aiProvider,
   store: conversationStore,
   registry: toolRegistry,
   logger,
+  contextProvider: (context, text) => memoryContext(context.ownerId, text),
+});
+
+const taskRunner = createTaskRunner({
+  store: taskStore,
+  provider: aiProvider,
+  registry: baseToolRegistry,
+  logger,
+  ownerId: env.TELEGRAM_OWNER_ID,
+  notify: async (text, chatId) => {
+    await telegramApi.sendMessage({ chatId, text });
+  },
+  memoryContext,
 });
 
 const updateHandler = createUpdateHandler({
@@ -108,9 +169,12 @@ server.listen(env.PORT, () => {
     modelSelection: "dynamic-free-tier",
     persistence: "supabase",
     registeredTools: toolRegistry.size(),
+    backgroundTaskRunner: true,
+    webSearchConfigured: researchSearchProvider.configured,
   });
 
   aiProvider.start();
+  taskRunner.start();
   void aiProvider
     .initialize()
     .then(() => {
@@ -164,6 +228,7 @@ server.listen(env.PORT, () => {
 
 function shutdown(signal: NodeJS.Signals): void {
   logger.info("Shutdown requested", { signal });
+  taskRunner.stop();
   keepAlive?.stop();
   aiProvider.stop();
   server.close(() => {

@@ -35,6 +35,10 @@ services:
       # the Render dashboard as an optional preferred-model hint only.
       - key: CONVERSATION_MAX_MESSAGES
         value: "40"
+      # Optional - real web search via Tavily. Leave unset to keep search_web
+      # honestly unavailable; public URL research works without it.
+      - key: TAVILY_API_KEY
+        sync: false
       # Optional - only needed to run `npm run telegram:set-webhook`.
       - key: PUBLIC_BASE_URL
         sync: false

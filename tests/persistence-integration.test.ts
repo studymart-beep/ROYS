@@ -227,6 +227,7 @@ describe("Phase 4 persistence integration", () => {
       "get_current_time",
       "remember_memory",
       "recall_memory",
+      "update_memory",
       "archive_memory",
     ]);
 

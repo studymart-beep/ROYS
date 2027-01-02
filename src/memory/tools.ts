@@ -68,6 +68,25 @@ export function createMemoryTools(service: MemoryService): ToolDefinition[] {
     include_archived: z.boolean().optional(),
   });
 
+  const updateParameters = z
+    .object({
+      id: z.string().regex(UUID_PATTERN, "must be a UUID"),
+      kind: z.enum(MEMORY_KINDS).optional(),
+      content: z.string().trim().min(1).max(20000).optional(),
+      title: z.string().trim().min(1).max(200).optional(),
+      status: z.string().trim().min(1).max(100).optional(),
+      dedupe_key: z.string().trim().regex(DEDUPE_KEY_PATTERN).optional(),
+    })
+    .refine(
+      (value) =>
+        value.kind !== undefined ||
+        value.content !== undefined ||
+        value.title !== undefined ||
+        value.status !== undefined ||
+        value.dedupe_key !== undefined,
+      { message: "at least one field to update is required" },
+    );
+
   const archiveParameters = z.object({
     id: z.string().regex(UUID_PATTERN, "must be a UUID"),
   });
@@ -125,6 +144,30 @@ export function createMemoryTools(service: MemoryService): ToolDefinition[] {
     },
   };
 
+  const updateTool: ToolDefinition<z.output<typeof updateParameters>> = {
+    name: "update_memory",
+    description:
+      "Correct or update one existing long-term memory by its UUID. ONLY use when the owner explicitly asks to correct/change remembered information. Use recall_memory first to find the exact memory id. Only the provided fields change; other fields are kept. Never invent an id.",
+    parameters: updateParameters,
+    execute: async (input, context) => {
+      const source = requireSource(context);
+      const record = await service.update(source.ownerId, {
+        id: input.id,
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
+        ...(input.content !== undefined ? { content: input.content } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.dedupe_key !== undefined
+          ? { dedupeKey: input.dedupe_key }
+          : {}),
+      });
+      if (record === null) {
+        throw new Error("Memory not found");
+      }
+      return JSON.stringify({ updated: true, memory: serializeMemory(record) });
+    },
+  };
+
   const archiveTool: ToolDefinition<z.output<typeof archiveParameters>> = {
     name: "archive_memory",
     description:
@@ -143,5 +186,5 @@ export function createMemoryTools(service: MemoryService): ToolDefinition[] {
     },
   };
 
-  return [rememberTool, recallTool, archiveTool];
+  return [rememberTool, recallTool, updateTool, archiveTool];
 }

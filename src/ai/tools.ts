@@ -11,9 +11,10 @@ import type { ToolDeclaration } from "./types.js";
  * defensive: unknown names, invalid arguments and throwing tools all come
  * back as structured errors to the model instead of crashing the request.
  *
- * Business tools are added by registering real implementations here. Memory
- * tools (remember/recall/archive) are registered in production; discovery,
- * research and lead-qualification tools are still not implemented.
+ * Production registers real business tools here: current time, owner-scoped
+ * long-term memory, CRM, public web research, background tasks/schedules and
+ * honest integration status. External sends, payments and ad-account actions
+ * are intentionally not registered.
  */
 
 /** Telegram/Gemini constraint: [a-zA-Z_][a-zA-Z0-9_.:-]* up to 127 chars. */

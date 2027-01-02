@@ -53,13 +53,14 @@ function parseOutput(output: string | undefined): Record<string, unknown> {
 }
 
 describe("memory tools", () => {
-  it("registers exactly the three memory tools with strict schemas", () => {
+  it("registers exactly the four memory tools with strict schemas", () => {
     const { registry } = setup();
     const declarations = registry.declarations();
 
     expect(declarations.map((tool) => tool.name)).toEqual([
       "remember_memory",
       "recall_memory",
+      "update_memory",
       "archive_memory",
     ]);
 
@@ -79,7 +80,14 @@ describe("memory tools", () => {
       ["include_archived", "kind", "limit", "query"].sort(),
     );
 
-    const archive = declarations[2]!.parametersJsonSchema as {
+    const update = declarations[2]!.parametersJsonSchema as {
+      properties?: Record<string, unknown>;
+    };
+    expect(Object.keys(update.properties ?? {}).sort()).toEqual(
+      ["content", "dedupe_key", "id", "kind", "status", "title"].sort(),
+    );
+
+    const archive = declarations[3]!.parametersJsonSchema as {
       properties?: Record<string, unknown>;
     };
     expect(Object.keys(archive.properties ?? {})).toEqual(["id"]);

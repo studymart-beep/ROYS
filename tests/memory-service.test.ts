@@ -6,6 +6,7 @@ import type {
   MemoryStore,
   RecallMemoryQuery,
   RememberMemoryRecord,
+  UpdateMemoryRecord,
 } from "../src/memory/types.js";
 
 function setup() {
@@ -30,9 +31,10 @@ function setup() {
   );
   const recall = vi.fn(async (_query: RecallMemoryQuery) => []);
   const archive = vi.fn(async (_input: ArchiveMemoryRecord) => null);
-  const store: MemoryStore = { remember, recall, archive };
+  const update = vi.fn(async (_input: UpdateMemoryRecord) => null);
+  const store: MemoryStore = { remember, recall, archive, update };
   const service = createMemoryService({ store });
-  return { service, remember, recall, archive };
+  return { service, remember, recall, archive, update };
 }
 
 const UUID_PATTERN =
@@ -104,6 +106,13 @@ describe("memory service", () => {
         "outreach_draft",
         "outreach_outcome",
         "research_finding",
+        "customer",
+        "prospect",
+        "campaign",
+        "offer",
+        "competitor",
+        "market_research",
+        "task_summary",
       ] as const;
       const { service, remember } = setup();
 
@@ -306,6 +315,58 @@ describe("memory service", () => {
         service.recall("123", { includeArchived: "yes" }),
       ).rejects.toThrow(/includeArchived/);
       expect(recall).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("update", () => {
+    it("validates and forwards only the provided fields with an idempotency key", async () => {
+      const { service, update } = setup();
+      const id = "123e4567-e89b-12d3-a456-426614174000";
+
+      const result = await service.update(" 123 ", {
+        id,
+        kind: "customer",
+        content: " Updated content ",
+        title: " Updated title ",
+        status: "active",
+        metadata: { tier: "vip" },
+        dedupeKey: "customer:acme",
+      });
+
+      expect(result).toBeNull();
+      expect(update).toHaveBeenCalledWith({
+        ownerId: "123",
+        memoryId: id,
+        kind: "customer",
+        content: "Updated content",
+        title: "Updated title",
+        status: "active",
+        metadata: { tier: "vip" },
+        dedupeKey: "customer:acme",
+        eventIdempotencyKey: expect.stringMatching(/^update:/),
+      });
+    });
+
+    it("rejects invalid or empty updates without calling the store", async () => {
+      const { service, update } = setup();
+      const id = "123e4567-e89b-12d3-a456-426614174000";
+
+      await expect(service.update(" ", { id, content: "x" })).rejects.toThrow(
+        /owner id/,
+      );
+      await expect(
+        service.update("123", { id: "not-a-uuid", content: "x" }),
+      ).rejects.toThrow(/id/);
+      await expect(service.update("123", { id })).rejects.toThrow(
+        /at least one field/,
+      );
+      await expect(
+        service.update("123", { id, kind: "unknown_kind" }),
+      ).rejects.toThrow(/kind/);
+      await expect(
+        service.update("123", { id, content: "x", dedupeKey: "bad key" }),
+      ).rejects.toThrow(/dedupeKey/);
+      expect(update).not.toHaveBeenCalled();
     });
   });
 

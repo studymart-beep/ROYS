@@ -25,7 +25,16 @@ const MEMORY_KINDS = new Set([
   "outreach_draft",
   "outreach_outcome",
   "research_finding",
+  "customer",
+  "prospect",
+  "campaign",
+  "offer",
+  "competitor",
+  "market_research",
+  "task_summary",
 ]);
+
+export type GenericRow = Record<string, unknown>;
 
 export interface ConversationRow {
   [key: string]: unknown;
@@ -112,6 +121,15 @@ export interface FakeDatabaseState {
   userMemories: UserMemoryRow[];
   memoryEvents: MemoryEventRow[];
   geminiModelHealth: ModelHealthRow[];
+  companies: GenericRow[];
+  contacts: GenericRow[];
+  leads: GenericRow[];
+  crmNotes: GenericRow[];
+  leadActivities: GenericRow[];
+  researchSources: GenericRow[];
+  tasks: GenericRow[];
+  taskSteps: GenericRow[];
+  scheduledJobs: GenericRow[];
   nextSequence: number;
   nowMs: number;
 }
@@ -318,6 +336,34 @@ function matchesFilters(
           return false;
         }
         break;
+      case "gte":
+      case "lte":
+      case "gt":
+      case "lt": {
+        if (actual === null || actual === undefined) return false;
+        const actualNumber =
+          typeof actual === "number"
+            ? actual
+            : typeof actual === "string" && /^-?\d+(?:\.\d+)?$/.test(actual)
+              ? Number(actual)
+              : Number.NaN;
+        const expectedNumber = /^-?\d+(?:\.\d+)?$/.test(filter.value)
+          ? Number(filter.value)
+          : Number.NaN;
+        let comparison: number;
+        if (!Number.isNaN(actualNumber) && !Number.isNaN(expectedNumber)) {
+          comparison = actualNumber - expectedNumber;
+        } else {
+          const left = String(actual);
+          const right = filter.value;
+          comparison = left === right ? 0 : left < right ? -1 : 1;
+        }
+        if (filter.op === "gte" && comparison < 0) return false;
+        if (filter.op === "lte" && comparison > 0) return false;
+        if (filter.op === "gt" && comparison <= 0) return false;
+        if (filter.op === "lt" && comparison >= 0) return false;
+        break;
+      }
       default:
         throw new FakeRequestError(
           400,
@@ -418,9 +464,138 @@ function rowsForTable(
       return state.memoryEvents;
     case "gemini_model_health":
       return state.geminiModelHealth;
+    case "companies":
+      return state.companies;
+    case "contacts":
+      return state.contacts;
+    case "leads":
+      return state.leads;
+    case "crm_notes":
+      return state.crmNotes;
+    case "lead_activities":
+      return state.leadActivities;
+    case "research_sources":
+      return state.researchSources;
+    case "tasks":
+      return state.tasks;
+    case "task_steps":
+      return state.taskSteps;
+    case "scheduled_jobs":
+      return state.scheduledJobs;
     default:
       return null;
   }
+}
+
+const UPDATED_AT_TABLES = new Set([
+  "companies",
+  "contacts",
+  "leads",
+  "tasks",
+  "task_steps",
+  "scheduled_jobs",
+]);
+
+function defaultRowFor(table: string, payload: GenericRow): GenericRow {
+  const row: GenericRow = { ...payload };
+  if (typeof row.id !== "string") row.id = randomUUID();
+  if (table !== "crm_notes" && table !== "lead_activities") {
+    if (
+      row.source_urls === undefined &&
+      (table === "companies" || table === "contacts" || table === "leads")
+    ) {
+      row.source_urls = [];
+    }
+    if (row.metadata === undefined) row.metadata = {};
+  }
+  if (table === "leads") {
+    row.stage ??= "new";
+    row.score ??= 0;
+    row.priority ??= 0;
+    row.qualification ??= {};
+    row.qualification_summary ??= null;
+    row.company_id ??= null;
+    row.contact_id ??= null;
+    row.dedupe_key ??= null;
+    row.next_follow_up_at ??= null;
+    row.last_contacted_at ??= null;
+  }
+  if (table === "tasks") {
+    row.status ??= "queued";
+    row.priority ??= 50;
+    row.progress ??= 0;
+    row.plan ??= [];
+    row.result ??= null;
+    row.error ??= null;
+    row.idempotency_key ??= null;
+    row.attempts ??= 0;
+    row.max_attempts ??= 3;
+    row.lease_owner ??= null;
+    row.lease_until ??= null;
+    row.started_at ??= null;
+    row.completed_at ??= null;
+  }
+  if (table === "task_steps") {
+    row.status ??= "pending";
+    row.attempts ??= 0;
+    row.output ??= null;
+    row.error ??= null;
+    row.started_at ??= null;
+    row.completed_at ??= null;
+  }
+  if (table === "scheduled_jobs") {
+    row.status ??= "active";
+    row.interval_minutes ??= null;
+    row.last_run_at ??= null;
+    row.last_task_id ??= null;
+  }
+  return row;
+}
+
+function requireGenericRow(
+  state: FakeDatabaseState,
+  table: string,
+  payload: GenericRow,
+): GenericRow {
+  const ownerId = asString(payload.owner_id, "owner_id");
+  if (table === "task_steps") {
+    const task = state.tasks.find(
+      (row) => row.id === payload.task_id && row.owner_id === ownerId,
+    );
+    if (!task)
+      throw new FakeRequestError(409, "23503", "foreign key violation");
+  }
+  if (table === "lead_activities") {
+    const lead = state.leads.find(
+      (row) => row.id === payload.lead_id && row.owner_id === ownerId,
+    );
+    if (!lead)
+      throw new FakeRequestError(409, "23503", "foreign key violation");
+  }
+  if (table === "contacts" && payload.company_id != null) {
+    const company = state.companies.find(
+      (row) => row.id === payload.company_id && row.owner_id === ownerId,
+    );
+    if (!company)
+      throw new FakeRequestError(409, "23503", "foreign key violation");
+  }
+  if (table === "leads") {
+    if (payload.company_id != null) {
+      const company = state.companies.find(
+        (row) => row.id === payload.company_id && row.owner_id === ownerId,
+      );
+      if (!company)
+        throw new FakeRequestError(409, "23503", "foreign key violation");
+    }
+    if (payload.contact_id != null) {
+      const contact = state.contacts.find(
+        (row) => row.id === payload.contact_id && row.owner_id === ownerId,
+      );
+      if (!contact)
+        throw new FakeRequestError(409, "23503", "foreign key violation");
+    }
+  }
+  return defaultRowFor(table, payload);
 }
 
 function nextTimestamp(state: FakeDatabaseState): string {
@@ -595,6 +770,140 @@ function handleConversationMessagesUpsert(
   );
 }
 
+const UNIQUE_KEYS: Record<string, string[][]> = {
+  companies: [["owner_id", "domain"]],
+  contacts: [
+    ["owner_id", "email"],
+    ["owner_id", "phone"],
+  ],
+  leads: [["owner_id", "dedupe_key"]],
+  research_sources: [["owner_id", "url"]],
+  tasks: [["owner_id", "idempotency_key"]],
+  task_steps: [["task_id", "step_index"]],
+  scheduled_jobs: [],
+};
+
+function uniqueKeyMatches(
+  columns: string[],
+  row: GenericRow,
+  payload: GenericRow,
+): boolean {
+  return columns.every((column) => {
+    const value = payload[column];
+    if (value === null || value === undefined) return false;
+    return row[column] === value;
+  });
+}
+
+function findConflict(
+  table: string,
+  rows: GenericRow[],
+  payload: GenericRow,
+  onConflict: string | null,
+): GenericRow | undefined {
+  const keys =
+    onConflict !== null
+      ? [onConflict.split(",").map((column) => column.trim())]
+      : (UNIQUE_KEYS[table] ?? []);
+  for (const columns of keys) {
+    const match = rows.find((row) => uniqueKeyMatches(columns, row, payload));
+    if (match) return match;
+  }
+  return undefined;
+}
+
+function handleGenericWrite(
+  state: FakeDatabaseState,
+  table: string,
+  searchParams: URLSearchParams,
+  headers: Headers,
+  payloads: GenericRow[],
+): Response {
+  const rows = rowsForTable(state, table);
+  if (!rows) {
+    return errorResponse(404, {
+      code: "PGRST205",
+      message: "table not found",
+    });
+  }
+  const prefer = headers.get("Prefer") ?? "";
+  const ignoreDuplicates = /resolution=ignore-duplicates/.test(prefer);
+  const mergeDuplicates = /resolution=merge-duplicates/.test(prefer);
+  const select = parseSelected(searchParams);
+  const onConflict = searchParams.get("on_conflict");
+  const affected: GenericRow[] = [];
+
+  for (const payload of payloads) {
+    const candidate = requireGenericRow(state, table, payload);
+    const existing = findConflict(table, rows, candidate, onConflict);
+    if (existing) {
+      if (ignoreDuplicates) continue;
+      if (mergeDuplicates) {
+        const id = existing.id;
+        const createdAt = existing.created_at;
+        Object.assign(existing, candidate, { id, created_at: createdAt });
+        if (UPDATED_AT_TABLES.has(table)) {
+          existing.updated_at = nextTimestamp(state);
+        }
+        affected.push(existing);
+        continue;
+      }
+      throw new FakeRequestError(409, "23505", "duplicate key value");
+    }
+    const row = { ...candidate };
+    row.created_at = nextTimestamp(state);
+    if (UPDATED_AT_TABLES.has(table)) row.updated_at = row.created_at;
+    if (
+      table === "tasks" &&
+      (row.next_run_at === undefined || row.next_run_at === null)
+    ) {
+      row.next_run_at = row.created_at;
+    }
+    rows.push(row);
+    affected.push(row);
+  }
+
+  if (select === null) return new Response(null, { status: 201 });
+  return jsonResponse(
+    affected.map((row) => projectRow(row, select)),
+    201,
+  );
+}
+
+function handlePatch(
+  state: FakeDatabaseState,
+  table: string,
+  searchParams: URLSearchParams,
+  body: unknown,
+): Response {
+  const rows = rowsForTable(state, table);
+  if (!rows) {
+    return errorResponse(404, {
+      code: "PGRST205",
+      message: "table not found",
+    });
+  }
+  const patch = asRecord(body);
+  const filters = parseFilters(searchParams);
+  const select = parseSelected(searchParams);
+  const affected: GenericRow[] = [];
+  for (const row of rows) {
+    if (!matchesFilters(row, filters)) continue;
+    delete patch.id;
+    delete patch.owner_id;
+    Object.assign(row, patch);
+    if (UPDATED_AT_TABLES.has(table)) {
+      row.updated_at = nextTimestamp(state);
+    }
+    affected.push(row);
+  }
+  if (select === null) return new Response(null, { status: 204 });
+  return jsonResponse(
+    affected.map((row) => projectRow(row, select)),
+    200,
+  );
+}
+
 function handlePost(
   state: FakeDatabaseState,
   table: string,
@@ -620,10 +929,7 @@ function handlePost(
     case "gemini_model_health":
       return handleModelHealthUpsert(state, payloads);
     default:
-      return errorResponse(404, {
-        code: "PGRST205",
-        message: "table not found",
-      });
+      return handleGenericWrite(state, table, searchParams, headers, payloads);
   }
 }
 
@@ -667,6 +973,22 @@ function handleDelete(
       (row) => !removedIds.has(row.conversation_id),
     );
   }
+  if (table === "tasks") {
+    const removedIds = new Set(removed.map((row) => String(row.id)));
+    state.taskSteps = state.taskSteps.filter(
+      (row) => !removedIds.has(String(row.task_id)),
+    );
+  }
+  if (table === "leads") {
+    const removedIds = new Set(removed.map((row) => String(row.id)));
+    state.leadActivities = state.leadActivities.filter(
+      (row) => !removedIds.has(String(row.lead_id)),
+    );
+    state.crmNotes = state.crmNotes.filter(
+      (row) =>
+        !(row.entity_type === "lead" && removedIds.has(String(row.entity_id))),
+    );
+  }
   switch (table) {
     case "conversations":
       state.conversations = remaining as ConversationRow[];
@@ -682,6 +1004,33 @@ function handleDelete(
       break;
     case "gemini_model_health":
       state.geminiModelHealth = remaining as ModelHealthRow[];
+      break;
+    case "companies":
+      state.companies = remaining;
+      break;
+    case "contacts":
+      state.contacts = remaining;
+      break;
+    case "leads":
+      state.leads = remaining;
+      break;
+    case "crm_notes":
+      state.crmNotes = remaining;
+      break;
+    case "lead_activities":
+      state.leadActivities = remaining;
+      break;
+    case "research_sources":
+      state.researchSources = remaining;
+      break;
+    case "tasks":
+      state.tasks = remaining;
+      break;
+    case "task_steps":
+      state.taskSteps = remaining;
+      break;
+    case "scheduled_jobs":
+      state.scheduledJobs = remaining;
       break;
   }
   return new Response(null, { status: 204 });
@@ -872,6 +1221,280 @@ function handleArchiveMemory(
   return jsonResponse({ ...memory });
 }
 
+function handleUpdateMemory(state: FakeDatabaseState, body: unknown): Response {
+  const params = asRecord(body);
+  const ownerId = asString(params.p_owner_id, "p_owner_id");
+  const memoryId = asString(params.p_memory_id, "p_memory_id");
+  const eventKey = asString(
+    params.p_event_idempotency_key,
+    "p_event_idempotency_key",
+  );
+  const memory = state.userMemories.find(
+    (row) => row.id === memoryId && row.owner_id === ownerId,
+  );
+  if (!memory) return jsonResponse(null);
+
+  if (params.p_kind != null) {
+    const kind = asString(params.p_kind, "p_kind");
+    if (!MEMORY_KINDS.has(kind)) {
+      throw new FakeRequestError(400, "23514", "invalid kind");
+    }
+    memory.kind = kind;
+  }
+  if (params.p_content != null) {
+    memory.content = asString(params.p_content, "p_content");
+  }
+  if (params.p_title != null) {
+    memory.title = asNullableString(params.p_title, "p_title");
+  }
+  if (params.p_status != null) {
+    memory.status = asNullableString(params.p_status, "p_status");
+  }
+  if (params.p_metadata != null) {
+    memory.metadata = isRecord(params.p_metadata)
+      ? { ...params.p_metadata }
+      : {};
+  }
+  if (params.p_dedupe_key != null) {
+    memory.dedupe_key = asNullableString(params.p_dedupe_key, "p_dedupe_key");
+  }
+  const timestamp = nextTimestamp(state);
+  memory.updated_at = timestamp;
+  insertMemoryEvent(state, {
+    owner_id: ownerId,
+    memory_id: memory.id,
+    event_type: "updated",
+    idempotency_key: eventKey,
+    payload: { kind: memory.kind, dedupe_key: memory.dedupe_key },
+    source_conversation_id: memory.source_conversation_id,
+    source_update_id: memory.source_update_id,
+    created_at: timestamp,
+  });
+  return jsonResponse({ ...memory });
+}
+
+function leaseExpired(row: GenericRow, nowMs: number): boolean {
+  if (typeof row.lease_until !== "string") return true;
+  return Date.parse(row.lease_until) <= nowMs;
+}
+
+function handleClaimNextTask(
+  state: FakeDatabaseState,
+  body: unknown,
+): Response {
+  const params = asRecord(body);
+  const ownerId = asString(params.p_owner_id, "p_owner_id");
+  const workerId = asString(params.p_worker_id, "p_worker_id");
+  const nowValue = asString(params.p_now, "p_now");
+  const nowMs = Date.parse(nowValue);
+  const leaseMs = params.p_lease_ms;
+  if (
+    Number.isNaN(nowMs) ||
+    typeof leaseMs !== "number" ||
+    !Number.isInteger(leaseMs) ||
+    leaseMs < 1000 ||
+    leaseMs > 3_600_000
+  ) {
+    throw new FakeRequestError(400, "22023", "invalid task claim parameters");
+  }
+  const now = new Date(nowMs).toISOString();
+
+  for (const task of state.tasks) {
+    if (task.owner_id !== ownerId || task.status !== "running") continue;
+    if (!leaseExpired(task, nowMs)) continue;
+    if (Number(task.attempts) >= Number(task.max_attempts)) {
+      task.status = "failed";
+      task.error ??= "interrupted: worker lease expired";
+      task.completed_at = now;
+      task.lease_owner = null;
+      task.lease_until = null;
+      task.updated_at = now;
+      continue;
+    }
+    for (const step of state.taskSteps) {
+      if (
+        step.task_id === task.id &&
+        step.owner_id === ownerId &&
+        step.status === "running"
+      ) {
+        step.status = "pending";
+        step.output = null;
+        step.error ??= "interrupted: worker lease expired";
+        step.updated_at = now;
+      }
+    }
+    task.status = "queued";
+    task.lease_owner = null;
+    task.lease_until = null;
+    task.next_run_at = now;
+    task.updated_at = now;
+  }
+
+  for (const task of state.tasks) {
+    if (
+      task.owner_id === ownerId &&
+      task.status === "queued" &&
+      Number(task.attempts) >= Number(task.max_attempts)
+    ) {
+      task.status = "failed";
+      task.error ??= "maximum attempts reached";
+      task.completed_at = now;
+      task.updated_at = now;
+    }
+  }
+
+  const candidates = state.tasks
+    .filter(
+      (task) =>
+        task.owner_id === ownerId &&
+        task.status === "queued" &&
+        Number(task.attempts) < Number(task.max_attempts) &&
+        typeof task.next_run_at === "string" &&
+        Date.parse(task.next_run_at) <= nowMs,
+    )
+    .sort((left, right) => {
+      const priority =
+        Number(right.priority ?? 50) - Number(left.priority ?? 50);
+      if (priority !== 0) return priority;
+      return String(left.created_at).localeCompare(String(right.created_at));
+    });
+  const claimed = candidates[0];
+  if (!claimed) return jsonResponse(null);
+
+  claimed.status = "running";
+  claimed.attempts = Number(claimed.attempts ?? 0) + 1;
+  claimed.lease_owner = workerId;
+  claimed.lease_until = new Date(nowMs + leaseMs).toISOString();
+  claimed.started_at ??= now;
+  claimed.updated_at = now;
+  return jsonResponse({ ...claimed });
+}
+
+function handleExtendTaskLease(
+  state: FakeDatabaseState,
+  body: unknown,
+): Response {
+  const params = asRecord(body);
+  const taskId = asString(params.p_task_id, "p_task_id");
+  const ownerId = asString(params.p_owner_id, "p_owner_id");
+  const workerId = asString(params.p_worker_id, "p_worker_id");
+  const nowValue = asString(params.p_now, "p_now");
+  const nowMs = Date.parse(nowValue);
+  const leaseMs = params.p_lease_ms;
+  if (
+    Number.isNaN(nowMs) ||
+    typeof leaseMs !== "number" ||
+    !Number.isInteger(leaseMs) ||
+    leaseMs < 1000 ||
+    leaseMs > 3_600_000
+  ) {
+    throw new FakeRequestError(400, "22023", "invalid task lease parameters");
+  }
+  const task = state.tasks.find(
+    (row) =>
+      row.id === taskId &&
+      row.owner_id === ownerId &&
+      row.status === "running" &&
+      row.lease_owner === workerId &&
+      (row.lease_until === null ||
+        row.lease_until === undefined ||
+        Date.parse(String(row.lease_until)) > nowMs),
+  );
+  if (!task) return jsonResponse(false);
+  task.lease_until = new Date(nowMs + leaseMs).toISOString();
+  task.updated_at = new Date(nowMs).toISOString();
+  return jsonResponse(true);
+}
+
+function handleClaimDueScheduledJobs(
+  state: FakeDatabaseState,
+  body: unknown,
+): Response {
+  const params = asRecord(body);
+  const ownerId = asString(params.p_owner_id, "p_owner_id");
+  const nowValue = asString(params.p_now, "p_now");
+  const nowMs = Date.parse(nowValue);
+  const limit = params.p_limit ?? 10;
+  if (
+    Number.isNaN(nowMs) ||
+    typeof limit !== "number" ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  ) {
+    throw new FakeRequestError(400, "22023", "invalid scheduled job claim");
+  }
+  const now = new Date(nowMs).toISOString();
+  const due = state.scheduledJobs
+    .filter(
+      (job) =>
+        job.owner_id === ownerId &&
+        job.status === "active" &&
+        typeof job.next_run_at === "string" &&
+        Date.parse(job.next_run_at) <= nowMs,
+    )
+    .sort((left, right) =>
+      String(left.next_run_at).localeCompare(String(right.next_run_at)),
+    )
+    .slice(0, limit);
+  let enqueued = 0;
+  for (const job of due) {
+    const epoch = Math.floor(Date.parse(String(job.next_run_at)) / 1000);
+    const key = `schedule:${String(job.id)}:${epoch}`;
+    let task = state.tasks.find(
+      (row) => row.owner_id === ownerId && row.idempotency_key === key,
+    );
+    if (!task) {
+      task = {
+        id: randomUUID(),
+        owner_id: ownerId,
+        chat_id: job.chat_id,
+        title: job.name,
+        objective: job.objective,
+        status: "queued",
+        priority: 50,
+        progress: 0,
+        plan: [],
+        result: null,
+        error: null,
+        idempotency_key: key,
+        attempts: 0,
+        max_attempts: 3,
+        next_run_at: now,
+        lease_owner: null,
+        lease_until: null,
+        started_at: null,
+        completed_at: null,
+        created_at: nextTimestamp(state),
+        updated_at: now,
+      };
+      state.tasks.push(task);
+    }
+    let next: number;
+    const base = Date.parse(String(job.next_run_at));
+    if (job.recurrence === "once") {
+      next = base;
+    } else if (job.recurrence === "interval") {
+      const intervalMs = Number(job.interval_minutes) * 60_000;
+      const candidate = base + intervalMs;
+      next = candidate <= nowMs ? nowMs + intervalMs : candidate;
+    } else if (job.recurrence === "daily") {
+      const candidate = base + 86_400_000;
+      next = candidate <= nowMs ? nowMs + 86_400_000 : candidate;
+    } else {
+      const candidate = base + 7 * 86_400_000;
+      next = candidate <= nowMs ? nowMs + 7 * 86_400_000 : candidate;
+    }
+    job.last_run_at = now;
+    job.last_task_id = task.id;
+    job.next_run_at = new Date(next).toISOString();
+    job.status = job.recurrence === "once" ? "completed" : job.status;
+    job.updated_at = now;
+    enqueued += 1;
+  }
+  return jsonResponse({ enqueued });
+}
+
 function handleRpc(
   state: FakeDatabaseState,
   rpc: string,
@@ -882,6 +1505,14 @@ function handleRpc(
       return handleRememberMemory(state, body);
     case "archive_memory":
       return handleArchiveMemory(state, body);
+    case "update_memory":
+      return handleUpdateMemory(state, body);
+    case "claim_next_task":
+      return handleClaimNextTask(state, body);
+    case "extend_task_lease":
+      return handleExtendTaskLease(state, body);
+    case "claim_due_scheduled_jobs":
+      return handleClaimDueScheduledJobs(state, body);
     default:
       return errorResponse(404, {
         code: "PGRST202",
@@ -909,6 +1540,15 @@ export function createFakePostgrest(): FakePostgrest {
     userMemories: [],
     memoryEvents: [],
     geminiModelHealth: [],
+    companies: [],
+    contacts: [],
+    leads: [],
+    crmNotes: [],
+    leadActivities: [],
+    researchSources: [],
+    tasks: [],
+    taskSteps: [],
+    scheduledJobs: [],
     nextSequence: 1,
     nowMs: Date.parse("2027-01-01T00:00:00.000Z"),
   };
@@ -981,6 +1621,9 @@ export function createFakePostgrest(): FakePostgrest {
         }
         if (method === "POST") {
           return handlePost(state, table, url.searchParams, headers, body);
+        }
+        if (method === "PATCH") {
+          return handlePatch(state, table, url.searchParams, body);
         }
         if (method === "DELETE") {
           return handleDelete(state, table, url.searchParams);

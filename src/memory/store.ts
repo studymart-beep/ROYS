@@ -10,6 +10,7 @@ import {
   type MemoryStore,
   type RecallMemoryQuery,
   type RememberMemoryRecord,
+  type UpdateMemoryRecord,
 } from "./types.js";
 
 export interface SupabaseMemoryStoreOptions {
@@ -253,6 +254,47 @@ export function createSupabaseMemoryStore(
 
       return rows.map((row) =>
         parseMemoryRecord(row, operation, query.ownerId),
+      );
+    },
+
+    async update(input: UpdateMemoryRecord): Promise<MemoryRecord | null> {
+      const operation = "updateMemory";
+      requireOwnerId(input.ownerId, operation);
+      if (
+        input.memoryId.length === 0 ||
+        input.eventIdempotencyKey.length === 0
+      ) {
+        throw invalidInput(operation);
+      }
+      if (input.kind !== undefined && !isMemoryKind(input.kind)) {
+        throw invalidInput(operation);
+      }
+      if (input.content !== undefined && input.content.trim().length === 0) {
+        throw invalidInput(operation);
+      }
+
+      return withDatabaseRetry(
+        async () => {
+          const response = await db
+            .rpc("update_memory", {
+              p_owner_id: input.ownerId,
+              p_memory_id: input.memoryId,
+              p_kind: input.kind ?? null,
+              p_content: input.content ?? null,
+              p_title: input.title ?? null,
+              p_status: input.status ?? null,
+              p_metadata: input.metadata ?? null,
+              p_dedupe_key: input.dedupeKey ?? null,
+              p_event_idempotency_key: input.eventIdempotencyKey,
+            })
+            .retry(false);
+          throwIfDatabaseError(response, operation);
+
+          const data = normalizeRpcPayload(response.data);
+          if (data === null) return null;
+          return parseMemoryRecord(data, operation, input.ownerId);
+        },
+        { ...retry, operation },
       );
     },
 

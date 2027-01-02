@@ -58,6 +58,34 @@ const recallQuerySchema = z.object({
   includeArchived: z.boolean().default(false),
 });
 
+const updateMemorySchema = z
+  .object({
+    id: z.string().regex(UUID_PATTERN, "must be a UUID"),
+    kind: z.enum(MEMORY_KINDS).optional(),
+    content: z.string().trim().min(1).max(20000).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    status: z.string().trim().min(1).max(100).optional(),
+    metadata: metadataSchema.optional(),
+    dedupeKey: z
+      .string()
+      .trim()
+      .regex(
+        /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/,
+        "must be 1-200 characters of letters, digits, dot, underscore, colon or hyphen",
+      )
+      .optional(),
+  })
+  .refine(
+    (value) =>
+      value.kind !== undefined ||
+      value.content !== undefined ||
+      value.title !== undefined ||
+      value.status !== undefined ||
+      value.metadata !== undefined ||
+      value.dedupeKey !== undefined,
+    { message: "at least one field to update is required" },
+  );
+
 function formatIssues(error: z.ZodError): string {
   return error.issues
     .map((issue) => {
@@ -120,6 +148,27 @@ export function createMemoryService(deps: MemoryServiceDeps): MemoryService {
           : {}),
         limit: parsedQuery.limit,
         includeArchived: parsedQuery.includeArchived,
+      });
+    },
+
+    async update(ownerId, input) {
+      const owner = parseInput(ownerIdSchema, ownerId, "owner id");
+      const request = parseInput(updateMemorySchema, input, "memory update");
+      const id = request.id;
+      return deps.store.update({
+        ownerId: owner,
+        memoryId: id,
+        ...(request.kind !== undefined ? { kind: request.kind } : {}),
+        ...(request.content !== undefined ? { content: request.content } : {}),
+        ...(request.title !== undefined ? { title: request.title } : {}),
+        ...(request.status !== undefined ? { status: request.status } : {}),
+        ...(request.metadata !== undefined
+          ? { metadata: request.metadata }
+          : {}),
+        ...(request.dedupeKey !== undefined
+          ? { dedupeKey: request.dedupeKey }
+          : {}),
+        eventIdempotencyKey: `update:${id}:${randomUUID()}`,
       });
     },
 
