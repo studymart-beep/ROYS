@@ -1,5 +1,5 @@
 import { createAssistant } from "./ai/assistant.js";
-import { createGeminiProvider } from "./ai/gemini.js";
+import { createGeminiEngine } from "./ai/model-engine.js";
 import { createCurrentTimeTool, createToolRegistry } from "./ai/tools.js";
 import { loadEnv, type Env } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
@@ -9,6 +9,7 @@ import {
 } from "./db/client.js";
 import { createSupabaseConversationStore } from "./db/conversation-store.js";
 import { DatabaseError, toDatabaseError } from "./db/errors.js";
+import { createSupabaseModelHealthStore } from "./db/model-health-store.js";
 import { createMemoryService } from "./memory/service.js";
 import { createSupabaseMemoryStore } from "./memory/store.js";
 import { createMemoryTools } from "./memory/tools.js";
@@ -64,10 +65,13 @@ const toolRegistry = createToolRegistry([
   ...createMemoryTools(memoryService),
 ]);
 
-const aiProvider = createGeminiProvider({
+const aiProvider = createGeminiEngine({
   apiKey: env.GEMINI_API_KEY,
-  model: env.GEMINI_MODEL,
   logger,
+  ...(env.GEMINI_MODEL !== undefined
+    ? { preferredModel: env.GEMINI_MODEL }
+    : {}),
+  healthStore: createSupabaseModelHealthStore({ db }),
 });
 
 const assistant = createAssistant({
@@ -82,6 +86,7 @@ const updateHandler = createUpdateHandler({
   api: telegramApi,
   logger,
   assistant,
+  modelHealth: () => aiProvider.formatModelHealthReport(),
 });
 
 const webhookHandler = createWebhookHandler({
@@ -99,10 +104,31 @@ server.listen(env.PORT, () => {
     nodeEnv: env.NODE_ENV,
     webhookPath: TELEGRAM_WEBHOOK_PATH,
     ownerConfigured: env.TELEGRAM_OWNER_ID.length > 0,
-    geminiModel: env.GEMINI_MODEL,
+    preferredGeminiModel: env.GEMINI_MODEL ?? "auto",
+    modelSelection: "dynamic-free-tier",
     persistence: "supabase",
     registeredTools: toolRegistry.size(),
   });
+
+  aiProvider.start();
+  void aiProvider
+    .initialize()
+    .then(() => {
+      const report = aiProvider.getModelHealthReport();
+      logger.info("gemini model pool initialized", {
+        discovered: report.summary.discovered,
+        eligible: report.summary.eligible,
+        inPool: report.summary.inPool,
+        available: report.summary.available,
+        activeModel: report.activeModel,
+        preferredModel: env.GEMINI_MODEL ?? "auto",
+      });
+    })
+    .catch((error: unknown) => {
+      logger.warn("gemini model pool initialization failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    });
 
   // Keep the Render Free instance warm: a self-request to /healthz every 5
   // minutes counts as inbound traffic, well inside the 15-minute idle limit.
@@ -139,6 +165,7 @@ server.listen(env.PORT, () => {
 function shutdown(signal: NodeJS.Signals): void {
   logger.info("Shutdown requested", { signal });
   keepAlive?.stop();
+  aiProvider.stop();
   server.close(() => {
     logger.info("Shutdown complete", { signal });
     process.exit(0);

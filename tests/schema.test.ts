@@ -101,14 +101,37 @@ describe("Phase 4 migration invariants", () => {
   });
 });
 
+describe("model health schema invariants", () => {
+  it("creates a backend-only gemini_model_health table keyed by model_id", () => {
+    const sql = compact(migrationSql);
+    expect(sql).toContain("create table public.gemini_model_health (");
+    expect(sql).toContain("model_id text primary key");
+    expect(sql).toContain(
+      "alter table public.gemini_model_health enable row level security",
+    );
+    expect(sql).toContain(
+      "revoke all on table public.gemini_model_health from public, anon, authenticated",
+    );
+    expect(sql).toContain(
+      "grant all privileges on table public.gemini_model_health to service_role",
+    );
+    expect(sql).not.toMatch(/create policy [^;]*gemini_model_health/);
+  });
+});
+
 describe("production wiring invariants", () => {
-  it("uses Supabase stores and memory tools in src/index.ts", () => {
+  it("uses Supabase stores, memory tools and the dynamic Gemini engine in src/index.ts", () => {
     const index = readRepoFile("src/index.ts");
     expect(index).toContain("createSupabaseDatabase");
     expect(index).toContain("createSupabaseConversationStore");
     expect(index).toContain("createSupabaseMemoryStore");
     expect(index).toContain("createMemoryService");
     expect(index).toContain("createMemoryTools");
+    expect(index).toContain("createGeminiEngine");
+    expect(index).toContain("createSupabaseModelHealthStore");
+    expect(index).toContain("preferredModel");
+    expect(index).toContain("formatModelHealthReport");
     expect(index).not.toMatch(/\bcreateInMemoryConversationStore\b/);
+    expect(index).not.toMatch(/\bcreateGeminiProvider\b/);
   });
 });

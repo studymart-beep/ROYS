@@ -56,7 +56,7 @@ describe("loadEnv", () => {
     expect(env.NODE_ENV).toBe("development");
     expect(env.LOG_LEVEL).toBe("info");
     expect(env.PORT).toBe(3000);
-    expect(env.GEMINI_MODEL).toBe("gemini-helium");
+    expect(env.GEMINI_MODEL).toBeUndefined();
     expect(env.CONVERSATION_MAX_MESSAGES).toBe(40);
   });
 
@@ -246,11 +246,11 @@ describe("loadEnv", () => {
   });
 
   describe("GEMINI_MODEL", () => {
-    it("defaults to gemini-helium", () => {
-      expect(loadEnv(valid).GEMINI_MODEL).toBe("gemini-helium");
+    it("is optional and has no hardcoded default model", () => {
+      expect(loadEnv(valid).GEMINI_MODEL).toBeUndefined();
     });
 
-    it("accepts a custom model id", () => {
+    it("accepts a preferred model hint", () => {
       expect(
         loadEnv({ ...valid, GEMINI_MODEL: "gemini-3.8-flash" }).GEMINI_MODEL,
       ).toBe("gemini-3.8-flash");

@@ -13,6 +13,7 @@ export type GeminiErrorCode =
   | "server_error"
   | "unauthenticated"
   | "invalid_request"
+  | "all_models_unavailable"
   | "unknown";
 
 export interface GeminiErrorOptions {
@@ -20,6 +21,10 @@ export interface GeminiErrorOptions {
   status?: number;
   attempts?: number;
   cause?: unknown;
+  /** Model ids attempted for multi-model requests (never credentials). */
+  triedModels?: string[];
+  /** Safe, short diagnostic reason for logs and admin reports. */
+  reason?: string;
 }
 
 /** Codes worth retrying automatically. */
@@ -28,12 +33,15 @@ export const RETRYABLE_CODES: ReadonlySet<GeminiErrorCode> = new Set([
   "timeout",
   "network",
   "server_error",
+  "all_models_unavailable",
 ]);
 
 export class GeminiError extends Error {
   readonly code: GeminiErrorCode;
   readonly status?: number;
   readonly attempts?: number;
+  readonly triedModels?: string[];
+  readonly reason?: string;
   readonly retryable: boolean;
 
   constructor(message: string, options: GeminiErrorOptions) {
@@ -42,8 +50,19 @@ export class GeminiError extends Error {
     this.code = options.code;
     if (options.status !== undefined) this.status = options.status;
     if (options.attempts !== undefined) this.attempts = options.attempts;
+    if (options.triedModels !== undefined) {
+      this.triedModels = options.triedModels;
+    }
+    if (options.reason !== undefined) this.reason = options.reason;
     this.retryable = RETRYABLE_CODES.has(options.code);
   }
+}
+
+/** Remove credential-shaped strings from diagnostic text. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\bAIza[A-Za-z0-9_-]{10,}/g, "[redacted-key]")
+    .replace(/\bAQ\.[A-Za-z0-9._-]{10,}/g, "[redacted-key]");
 }
 
 /** Map an HTTP status from the Gemini API to an error code. */
@@ -127,9 +146,12 @@ export function toGeminiError(error: unknown, attempts = 1): GeminiError {
   }
 
   const message = error instanceof Error ? error.message : String(error);
-  return new GeminiError(`Unexpected Gemini error: ${message}`, {
-    code: "unknown",
-    attempts,
-    cause: error,
-  });
+  return new GeminiError(
+    `Unexpected Gemini error: ${redactSecrets(message).slice(0, 300)}`,
+    {
+      code: "unknown",
+      attempts,
+      cause: error,
+    },
+  );
 }

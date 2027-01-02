@@ -19,6 +19,12 @@ export interface AiToolCallPart {
   id?: string;
   name: string;
   args: Record<string, unknown>;
+  /**
+   * Opaque Gemini thought signature attached to a function-call part.
+   * Gemini 3+ models require it to be sent back with the function call on
+   * the next tool round; dropping it makes follow-up requests fail with 400.
+   */
+  thoughtSignature?: string;
 }
 
 /** Result of a tool execution, fed back to the model. */
@@ -46,11 +52,16 @@ export interface ToolDeclaration {
   parametersJsonSchema: Record<string, unknown>;
 }
 
+/** Routing hint from the assistant: pick stronger models for hard work. */
+export type TaskHint = "reasoning" | "general" | "fast";
+
 export interface GenerateRequest {
   systemInstruction: string;
   messages: AiMessage[];
   /** Empty when no tools are registered. */
   tools: ToolDeclaration[];
+  /** Optional routing hint; defaults to "general". */
+  taskHint?: TaskHint;
 }
 
 export interface GenerateResult {
@@ -58,6 +69,8 @@ export interface GenerateResult {
   text?: string;
   toolCalls: AiToolCallPart[];
   modelVersion?: string;
+  /** Exact model id that produced this result (set by the model engine). */
+  modelUsed?: string;
 }
 
 /** The one method the assistant needs from an AI provider. */

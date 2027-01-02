@@ -30,8 +30,9 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       # Optional - defaults shown here; override to change behaviour.
-      - key: GEMINI_MODEL
-        value: gemini-helium
+      # GEMINI_MODEL is intentionally not set: ROYS discovers and verifies
+      # every free-tier-eligible Gemini model automatically. It may be set in
+      # the Render dashboard as an optional preferred-model hint only.
       - key: CONVERSATION_MAX_MESSAGES
         value: "40"
       # Optional - only needed to run `npm run telegram:set-webhook`.

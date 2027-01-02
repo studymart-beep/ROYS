@@ -33,6 +33,18 @@ for `authenticated` (no `anon` policies), and restricts RPC execution to
 `service_role`. The Render backend uses the service-role/secret key and filters
 every query by `owner_id` explicitly.
 
+`20270102120000_create_model_health_schema.sql` (Phase 5) creates:
+
+- `gemini_model_health` - project-scoped per-model health and quota state for
+  the dynamic Gemini engine, keyed by `model_id` text primary key: eligibility,
+  eligibility reason, capabilities JSONB, operational status, in-pool flag,
+  last error JSONB, cooldown, success/failure counters, latency, quota state
+  JSONB and timestamps. No prompts, responses or credentials are stored.
+
+RLS is enabled on `gemini_model_health` with no anon/authenticated policies;
+all privileges are revoked from `public`, `anon` and `authenticated`, and
+granted only to `service_role`.
+
 ## CI/CD
 
 `.github/workflows/supabase-migrations.yml` validates `supabase/config.jsonc`,

@@ -178,15 +178,66 @@ describe("update handler", () => {
     expect(sendMessage.mock.calls[0]![0].text).toContain("GEMINI_API_KEY");
   });
 
-  it("maps an invalid model name to an actionable message", async () => {
+  it("maps an invalid request to an actionable message", async () => {
     const { sendMessage, respond, handler } = setup();
     respond.mockRejectedValue(
-      new GeminiError("bad model", { code: "invalid_request", status: 400 }),
+      new GeminiError("bad request", { code: "invalid_request", status: 400 }),
     );
 
     await handler(updateFrom({ text: "hello" }));
 
-    expect(sendMessage.mock.calls[0]![0].text).toContain("GEMINI_MODEL");
+    const reply = sendMessage.mock.calls[0]![0].text;
+    expect(reply).toContain("invalid");
+    expect(reply).not.toContain("GEMINI_MODEL");
+  });
+
+  it("reports all-models-unavailable honestly with no invented answer", async () => {
+    const { sendMessage, respond, handler, parsed } = setup();
+    respond.mockRejectedValue(
+      new GeminiError("No eligible free Gemini model is currently available", {
+        code: "all_models_unavailable",
+        attempts: 2,
+        triedModels: ["gemini-a", "gemini-b"],
+        reason: "gemini-a:quota_rpd, gemini-b:temporarily_unavailable",
+      }),
+    );
+
+    await handler(updateFrom({ text: "draft real estate outreach" }));
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const reply = sendMessage.mock.calls[0]![0].text;
+    expect(reply).toContain("temporarily unavailable");
+    expect(reply).toContain("/modelhealth");
+    const failure = parsed().find(
+      (line) => line.message === "assistant request failed",
+    );
+    expect(failure?.code).toBe("all_models_unavailable");
+    expect(failure?.triedModels).toEqual(["gemini-a", "gemini-b"]);
+  });
+
+  it("serves the internal model-health report only to the owner", async () => {
+    const report =
+      "ROYS Gemini model health\nActive model: gemini-a\n- gemini-a [ACTIVE] | eligible | tools | available";
+    const respond = vi.fn(async () => "AI answer");
+    const reset = vi.fn(async () => {});
+    const sendMessage = vi.fn(async () => {});
+    const modelHealth = vi.fn(() => report);
+    const handler = createUpdateHandler({
+      env,
+      api: { sendMessage, setWebhook: vi.fn(async () => {}) },
+      logger: createLogger({ level: "debug", write: () => {} }),
+      assistant: { respond, reset },
+      modelHealth,
+    });
+
+    await handler(updateFrom({ text: "/modelhealth" }));
+    expect(sendMessage).toHaveBeenCalledWith({ chatId: 777, text: report });
+    expect(respond).not.toHaveBeenCalled();
+
+    sendMessage.mockClear();
+    await handler(updateFrom({ text: "/modelhealth", userId: 999999 }));
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(modelHealth).toHaveBeenCalledTimes(1);
   });
 
   it("logs the failure with its structured code and no content", async () => {

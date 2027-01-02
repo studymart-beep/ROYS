@@ -8,7 +8,12 @@ import { GeminiError } from "./errors.js";
 import { ROYS_SYSTEM_INSTRUCTION } from "./system-prompt.js";
 import type { ToolContext, ToolRegistry } from "./tools.js";
 import { executeTool } from "./tools.js";
-import type { AiMessage, AiProvider, AiToolCallPart } from "./types.js";
+import type {
+  AiMessage,
+  AiProvider,
+  AiToolCallPart,
+  TaskHint,
+} from "./types.js";
 
 /**
  * The assistant: natural-language conversation + a bounded tool loop.
@@ -30,6 +35,29 @@ import type { AiMessage, AiProvider, AiToolCallPart } from "./types.js";
  */
 
 export const DEFAULT_MAX_TOOL_ROUNDS = 5;
+
+const REASONING_PATTERN =
+  /\b(real[- ]?estate|realtor|property|properties|listing|listings|personal(?:i[sz]ed)?|outreach|campaign|strategy|strategic|analy[sz]e|analysis|research|plan|planning|proposal|negotiat\w*|compare|evaluate|brainstorm|sequence|follow[- ]?up|objection\w*|pitch|draft|rewrite|improv\w*|positioning|qualif\w*|client acquisition|lead generation|marketing)\b/i;
+
+const FAST_PATTERN =
+  /^(?:hi|hello|hey|thanks|thank you|ok|okay|yes|no|sure|what(?:'s| is) the time|current time|what time is it|today(?:'s)? date|what(?:'s| is) the date|who are you)\b[\s!.?]*$/i;
+
+/**
+ * Classify a user turn into a routing hint for the multi-model engine.
+ * Complex, personalised or multi-step work goes to stronger models; trivial
+ * greetings and clock/date checks prefer fast models. Everything else uses
+ * the balanced default.
+ */
+export function classifyTaskHint(text: string): TaskHint {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return "general";
+  if (FAST_PATTERN.test(trimmed)) return "fast";
+  if (trimmed.length >= 240 || REASONING_PATTERN.test(trimmed)) {
+    return "reasoning";
+  }
+  if (trimmed.length <= 40 && trimmed.split(/\s+/).length <= 6) return "fast";
+  return "general";
+}
 
 export interface AssistantDeps {
   provider: AiProvider;
@@ -91,6 +119,7 @@ export function createAssistant(deps: AssistantDeps): Assistant {
 
       const history = await deps.store.getHistory(context);
       const messages: AiMessage[] = [...history, userMessage];
+      const taskHint = classifyTaskHint(text);
 
       const toolContext: ToolContext = {
         logger: deps.logger,
@@ -111,6 +140,7 @@ export function createAssistant(deps: AssistantDeps): Assistant {
           systemInstruction: ROYS_SYSTEM_INSTRUCTION,
           messages,
           tools: deps.registry.declarations(),
+          taskHint,
         });
 
         if (result.toolCalls.length === 0) {

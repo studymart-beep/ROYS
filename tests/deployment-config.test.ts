@@ -39,4 +39,10 @@ describe("Render keep-alive workflow", () => {
     expect(healthCheckPath).toBe("/healthz");
     expect(new URL(HEALTH_URL).pathname).toBe(healthCheckPath);
   });
+
+  it("does not pin a single hardcoded Gemini model in the Render blueprint", () => {
+    expect(RENDER_BLUEPRINT).not.toMatch(/^\s*- key: GEMINI_MODEL\s*$/m);
+    expect(RENDER_BLUEPRINT).not.toContain("gemini-helium");
+    expect(RENDER_BLUEPRINT).toContain("GEMINI_API_KEY");
+  });
 });

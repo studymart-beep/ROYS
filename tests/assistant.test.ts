@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createAssistant } from "../src/ai/assistant.js";
+import { classifyTaskHint, createAssistant } from "../src/ai/assistant.js";
 import {
   createInMemoryConversationStore,
   type ConversationContext,
@@ -199,6 +199,59 @@ describe("assistant", () => {
         message.parts.every((part) => part.type === "text"),
       ),
     ).toBe(true);
+  });
+
+  it("preserves Gemini thought signatures on tool calls in the tool loop", async () => {
+    const { assistant, requests } = setup(
+      [
+        {
+          toolCalls: [
+            {
+              type: "toolCall",
+              id: "call-1",
+              name: "echo",
+              args: { q: "ping" },
+              thoughtSignature: "sig-round-1",
+            },
+          ],
+        },
+        answer("done"),
+      ],
+      { tools: [echoTool()] },
+    );
+
+    await assistant.respond(CONTEXT, "use the tool");
+
+    const modelParts = requests[1]!.messages[1]!.parts;
+    expect(modelParts[0]).toMatchObject({
+      type: "toolCall",
+      name: "echo",
+      thoughtSignature: "sig-round-1",
+    });
+  });
+
+  it("routes complex outreach work to reasoning models and trivial turns to fast models", async () => {
+    expect(classifyTaskHint("hi")).toBe("fast");
+    expect(classifyTaskHint("what time is it")).toBe("fast");
+    expect(
+      classifyTaskHint(
+        "Draft a personalised real estate outreach sequence for luxury listings",
+      ),
+    ).toBe("reasoning");
+    expect(
+      classifyTaskHint(
+        "Please summarize the notes from our conversation yesterday afternoon.",
+      ),
+    ).toBe("general");
+
+    const { assistant, requests } = setup([answer("first"), answer("second")]);
+    await assistant.respond(CONTEXT, "hello");
+    await assistant.respond(
+      CONTEXT,
+      "Plan a personalised real estate outreach campaign",
+    );
+    expect(requests[0]!.taskHint).toBe("fast");
+    expect(requests[1]!.taskHint).toBe("reasoning");
   });
 
   it("passes trusted owner and turn source context to tools", async () => {

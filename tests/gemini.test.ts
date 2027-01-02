@@ -154,6 +154,114 @@ describe("gemini provider", () => {
     ]);
   });
 
+  it("preserves Gemini thought signatures on function calls and tool history", async () => {
+    const { provider, calls } = setup([
+      {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { id: "c1", name: "lookup", args: { q: "x" } },
+                  thoughtSignature: "sig-from-model",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+
+    const first = await provider.generate(textRequest());
+    expect(first.toolCalls).toEqual([
+      {
+        type: "toolCall",
+        id: "c1",
+        name: "lookup",
+        args: { q: "x" },
+        thoughtSignature: "sig-from-model",
+      },
+    ]);
+
+    const { provider: secondProvider, calls: secondCalls } = setup([
+      textResponse("done"),
+    ]);
+    await secondProvider.generate(
+      textRequest({
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "question" }] },
+          {
+            role: "model",
+            parts: [
+              {
+                type: "toolCall",
+                id: "c1",
+                name: "lookup",
+                args: { q: "x" },
+                thoughtSignature: "sig-from-model",
+              },
+            ],
+          },
+          {
+            role: "user",
+            parts: [
+              {
+                type: "toolResult",
+                id: "c1",
+                name: "lookup",
+                output: "done",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(secondCalls[0]!.contents).toEqual([
+      { role: "user", parts: [{ text: "question" }] },
+      {
+        role: "model",
+        parts: [
+          {
+            functionCall: { id: "c1", name: "lookup", args: { q: "x" } },
+            thoughtSignature: "sig-from-model",
+          },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              id: "c1",
+              name: "lookup",
+              response: { output: "done" },
+            },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("ignores internal thought parts while keeping visible text", async () => {
+    const { provider } = setup([
+      {
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: "internal reasoning", thought: true },
+                { text: "visible answer" },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    const result = await provider.generate(textRequest());
+    expect(result.text).toBe("visible answer");
+  });
+
   it("serialises text, tool call and tool result parts for the model", async () => {
     const { provider, calls } = setup([textResponse("ok")]);
 

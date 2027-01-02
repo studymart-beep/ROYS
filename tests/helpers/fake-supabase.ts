@@ -82,11 +82,36 @@ export interface MemoryEventRow {
   created_at: string;
 }
 
+export interface ModelHealthRow {
+  [key: string]: unknown;
+  model_id: string;
+  display_name: string | null;
+  description: string | null;
+  first_discovered_at: string;
+  last_discovered_at: string;
+  last_checked_at: string | null;
+  last_verified_at: string | null;
+  free_tier_eligibility: "eligible" | "ineligible" | "unverified";
+  eligibility_reason: string | null;
+  capabilities: Record<string, unknown>;
+  status: string;
+  in_pool: boolean;
+  last_error: Record<string, unknown> | null;
+  cooldown_until: string | null;
+  consecutive_failures: number;
+  success_count: number;
+  failure_count: number;
+  latency_ms: number | null;
+  quota: Record<string, unknown>;
+  last_used_at: string | null;
+}
+
 export interface FakeDatabaseState {
   conversations: ConversationRow[];
   conversationMessages: ConversationMessageRow[];
   userMemories: UserMemoryRow[];
   memoryEvents: MemoryEventRow[];
+  geminiModelHealth: ModelHealthRow[];
   nextSequence: number;
   nowMs: number;
 }
@@ -391,6 +416,8 @@ function rowsForTable(
       return state.userMemories;
     case "memory_events":
       return state.memoryEvents;
+    case "gemini_model_health":
+      return state.geminiModelHealth;
     default:
       return null;
   }
@@ -590,12 +617,33 @@ function handlePost(
         searchParams,
         headers,
       );
+    case "gemini_model_health":
+      return handleModelHealthUpsert(state, payloads);
     default:
       return errorResponse(404, {
         code: "PGRST205",
         message: "table not found",
       });
   }
+}
+
+function handleModelHealthUpsert(
+  state: FakeDatabaseState,
+  payloads: Record<string, unknown>[],
+): Response {
+  for (const payload of payloads) {
+    const modelId = asString(payload.model_id, "model_id");
+    const row = payload as ModelHealthRow;
+    const existingIndex = state.geminiModelHealth.findIndex(
+      (item) => item.model_id === modelId,
+    );
+    if (existingIndex === -1) {
+      state.geminiModelHealth.push(row);
+    } else {
+      state.geminiModelHealth[existingIndex] = row;
+    }
+  }
+  return new Response(null, { status: 201 });
 }
 
 function handleDelete(
@@ -631,6 +679,9 @@ function handleDelete(
       break;
     case "memory_events":
       state.memoryEvents = remaining as MemoryEventRow[];
+      break;
+    case "gemini_model_health":
+      state.geminiModelHealth = remaining as ModelHealthRow[];
       break;
   }
   return new Response(null, { status: 204 });
@@ -857,6 +908,7 @@ export function createFakePostgrest(): FakePostgrest {
     conversationMessages: [],
     userMemories: [],
     memoryEvents: [],
+    geminiModelHealth: [],
     nextSequence: 1,
     nowMs: Date.parse("2027-01-01T00:00:00.000Z"),
   };

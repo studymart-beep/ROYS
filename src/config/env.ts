@@ -171,15 +171,16 @@ const envSchema = z.object({
     }),
 
   /**
-   * Gemini model id. Verified against the official model docs at the time
-   * of writing; default is the recommended all-round model with function
-   * calling support. Override to trade intelligence for cost/speed.
+   * Optional preferred Gemini model id. This is only a ranking hint for the
+   * dynamic multi-model engine, which discovers every free-tier-eligible
+   * model available to the configured project and fails over automatically.
+   * It is never a single point of failure and is not required at boot.
    */
   GEMINI_MODEL: z
     .string()
     .trim()
     .regex(/^[a-z0-9][a-z0-9._-]*$/, "must be a Gemini model id")
-    .default("gemini-helium"),
+    .optional(),
 
   /**
    * Supabase project URL (https://<project-ref>.supabase.co). Backend-only;

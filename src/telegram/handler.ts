@@ -10,6 +10,7 @@ import { splitTelegramMessage } from "./format.js";
 import type { TelegramUpdate } from "./update.js";
 
 export const START_COMMAND = "/start";
+export const MODEL_HEALTH_COMMAND = "/modelhealth";
 
 const ONBOARDING_REPLY = [
   "Welcome to ROYS.",
@@ -25,6 +26,7 @@ const ONBOARDING_REPLY = [
   "you ask for them I will say so honestly instead of making things up.",
   "",
   "/start resets our conversation from scratch.",
+  "/modelhealth shows the Gemini model pool health report.",
 ].join("\n");
 
 /**
@@ -44,7 +46,9 @@ function friendlyGeminiError(error: GeminiError): string {
     case "unauthenticated":
       return "Gemini rejected the configured API key. Check GEMINI_API_KEY in the Render dashboard - a newly created authorization key can take up to a minute to activate.";
     case "invalid_request":
-      return "Gemini rejected the request as invalid. Check that GEMINI_MODEL names a real model.";
+      return "Gemini rejected the request as invalid. Try rephrasing it; if it keeps happening, check /modelhealth.";
+    case "all_models_unavailable":
+      return "All eligible free Gemini models are temporarily unavailable or rate-limited, so ROYS cannot answer right now. Nothing was invented. Please try again later or check /modelhealth.";
     case "unknown":
       return "ROYS hit an unexpected error while thinking. Please try again.";
   }
@@ -87,6 +91,10 @@ function isStartCommand(text: string): boolean {
   return /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/.test(text);
 }
 
+function isModelHealthCommand(text: string): boolean {
+  return /^\/(?:modelhealth|models)(?:@[A-Za-z0-9_]+)?(?:\s|$)/.test(text);
+}
+
 async function sendChunked(
   api: TelegramApi,
   chatId: number,
@@ -102,6 +110,8 @@ export interface UpdateHandlerDeps {
   api: TelegramApi;
   logger: Logger;
   assistant: Assistant;
+  /** Owner-only internal model-health report callback. */
+  modelHealth?: () => string;
 }
 
 /**
@@ -205,6 +215,25 @@ export function createUpdateHandler(
       return;
     }
 
+    if (isModelHealthCommand(text)) {
+      let report: string;
+      try {
+        report =
+          deps.modelHealth?.() ??
+          "Model health reporting is not configured on this instance.";
+      } catch (error) {
+        deps.logger.error("model health report failed", {
+          updateId: update.updateId,
+          chatId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        report =
+          "The model health report could not be generated. Please check the server logs.";
+      }
+      await sendChunked(deps.api, chatId, report);
+      return;
+    }
+
     // Assistant failures are reported honestly; Telegram API failures
     // propagate so the webhook answers 500 and Telegram retries.
     let answer: string;
@@ -234,6 +263,12 @@ export function createUpdateHandler(
         code: geminiError.code,
         status: geminiError.status,
         attempts: geminiError.attempts,
+        ...(geminiError.reason !== undefined
+          ? { reason: geminiError.reason }
+          : {}),
+        ...(geminiError.triedModels !== undefined
+          ? { triedModels: geminiError.triedModels }
+          : {}),
       });
       await deps.api.sendMessage({
         chatId,

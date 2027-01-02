@@ -10,14 +10,11 @@ import type {
 } from "./types.js";
 
 /**
- * Gemini provider built on the official `@google/genai` SDK.
+ * Shared Gemini SDK transport helpers + the legacy single-model provider.
  *
- * Responsibilities kept here (and nowhere else):
- * - translate our provider-neutral `AiMessage[]` into SDK contents/parts
- * - per-request timeout via `httpOptions.timeout`
- * - bounded retries with exponential backoff + jitter, only for codes in
- *   `RETRYABLE_CODES` (rate limit, timeout, network, 5xx)
- * - normalise every failure into `GeminiError`
+ * Production uses the dynamic multi-model engine (`model-engine.ts`), which
+ * calls the same `GeminiClient` primitives (models.list + generateContent).
+ * The single-model provider remains exported for compatibility and tests.
  *
  * Never logs: the API key, prompt contents, or full response bodies.
  */
@@ -39,14 +36,40 @@ export interface GeminiProviderOptions {
   client?: GeminiClient;
 }
 
-/** The subset of the SDK client the provider uses (mockable in tests). */
-export interface GeminiClient {
-  models: {
-    generateContent(params: {
-      model: string;
-      contents: Content[];
-      config?: Record<string, unknown>;
-    }): Promise<GenerateContentResponseLike>;
+export interface GeminiModelInfo {
+  name?: string;
+  displayName?: string;
+  description?: string;
+  version?: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+  /** SDK name for REST `supportedGenerationMethods`. */
+  supportedActions?: string[];
+  /** Raw REST field, accepted from fakes too. */
+  supportedGenerationMethods?: string[];
+  thinking?: boolean;
+}
+
+export interface GenerateContentParams {
+  model: string;
+  contents: Content[];
+  config?: Record<string, unknown>;
+}
+
+export interface GeminiUsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  totalTokenCount?: number;
+}
+
+export interface ResponsePartLike {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  functionCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
   };
 }
 
@@ -57,7 +80,24 @@ export interface GenerateContentResponseLike {
     name?: string;
     args?: Record<string, unknown>;
   }>;
+  candidates?: Array<{
+    content?: { parts?: ResponsePartLike[] };
+    finishReason?: string;
+  }>;
+  usageMetadata?: GeminiUsageMetadata;
   modelVersion?: string;
+}
+
+/** The subset of the SDK client the engine uses (mockable in tests). */
+export interface GeminiClient {
+  models: {
+    generateContent(
+      params: GenerateContentParams,
+    ): Promise<GenerateContentResponseLike>;
+    list?(params?: {
+      config?: { pageSize?: number; pageToken?: string };
+    }): Promise<AsyncIterable<GeminiModelInfo>>;
+  };
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -70,8 +110,20 @@ function defaultSleep(ms: number): Promise<void> {
   });
 }
 
+/** Build a production Gemini client backed by the official SDK. */
+export function createGeminiSdkClient(options: {
+  apiKey: string;
+  timeoutMs: number;
+}): GeminiClient {
+  const sdk = new GoogleGenAI({
+    apiKey: options.apiKey,
+    httpOptions: { timeout: options.timeoutMs },
+  });
+  return sdk as unknown as GeminiClient;
+}
+
 /** Our text/tool parts -> SDK `Part` objects. */
-function toSdkPart(part: AiPart): Part {
+export function toSdkPart(part: AiPart): Part {
   switch (part.type) {
     case "text":
       return { text: part.text };
@@ -81,7 +133,11 @@ function toSdkPart(part: AiPart): Part {
         args: part.args,
       };
       if (part.id !== undefined) functionCall.id = part.id;
-      return { functionCall };
+      const sdkPart: Part = { functionCall };
+      if (part.thoughtSignature !== undefined) {
+        sdkPart.thoughtSignature = part.thoughtSignature;
+      }
+      return sdkPart;
     }
     case "toolResult": {
       // The SDK documents `output`/`error` as the canonical response keys.
@@ -99,11 +155,129 @@ function toSdkPart(part: AiPart): Part {
   }
 }
 
-function toSdkContents(messages: AiMessage[]): Content[] {
+export function toSdkContents(messages: AiMessage[]): Content[] {
   return messages.map((message) => ({
     role: message.role,
     parts: message.parts.map(toSdkPart),
   }));
+}
+
+/** Build the exact generateContent parameters for one model attempt. */
+export function buildGenerateContentParams(
+  model: string,
+  request: GenerateRequest,
+  extraConfig: Record<string, unknown> = {},
+): GenerateContentParams {
+  return {
+    model,
+    contents: toSdkContents(request.messages),
+    config: {
+      systemInstruction: request.systemInstruction,
+      // Empty array would be rejected by the API; omit instead.
+      ...(request.tools.length > 0
+        ? {
+            tools: [
+              {
+                functionDeclarations: request.tools.map((tool) => ({
+                  name: tool.name,
+                  description: tool.description,
+                  parametersJsonSchema: tool.parametersJsonSchema,
+                })),
+              },
+            ],
+          }
+        : {}),
+      ...extraConfig,
+    },
+  };
+}
+
+export interface ParsedGenerateResponse {
+  text?: string;
+  toolCalls: GenerateResult["toolCalls"];
+  modelVersion?: string;
+  usage: {
+    promptTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  };
+}
+
+/**
+ * Parse text, function calls (including thought signatures) and token usage
+ * from either the real SDK response or the lightweight fakes used in tests.
+ */
+export function parseGenerateResponse(
+  response: GenerateContentResponseLike,
+): ParsedGenerateResponse {
+  const candidates = response.candidates;
+  const parts = candidates?.[0]?.content?.parts;
+
+  let text = "";
+  let foundTextPart = false;
+  const toolCalls: GenerateResult["toolCalls"] = [];
+
+  if (parts !== undefined) {
+    for (const part of parts) {
+      if (part.thought === true) continue;
+      if (typeof part.text === "string") {
+        text += part.text;
+        foundTextPart = true;
+      }
+      const call = part.functionCall;
+      if (
+        call !== undefined &&
+        typeof call.name === "string" &&
+        call.name.length > 0
+      ) {
+        toolCalls.push({
+          type: "toolCall",
+          ...(call.id !== undefined ? { id: call.id } : {}),
+          name: call.name,
+          args: call.args ?? {},
+          ...(part.thoughtSignature !== undefined
+            ? { thoughtSignature: part.thoughtSignature }
+            : {}),
+        });
+      }
+    }
+  } else if (typeof response.text === "string") {
+    text = response.text;
+    foundTextPart = true;
+  }
+
+  if (toolCalls.length === 0 && parts === undefined && response.functionCalls) {
+    for (const call of response.functionCalls) {
+      if (typeof call.name !== "string" || call.name.length === 0) continue;
+      toolCalls.push({
+        type: "toolCall",
+        ...(call.id !== undefined ? { id: call.id } : {}),
+        name: call.name,
+        args: call.args ?? {},
+      });
+    }
+  }
+
+  const usageMeta = response.usageMetadata;
+  const parsed: ParsedGenerateResponse = {
+    toolCalls,
+    usage: {
+      ...(typeof usageMeta?.promptTokenCount === "number"
+        ? { promptTokens: usageMeta.promptTokenCount }
+        : {}),
+      ...(typeof usageMeta?.candidatesTokenCount === "number"
+        ? { outputTokens: usageMeta.candidatesTokenCount }
+        : {}),
+      ...(typeof usageMeta?.totalTokenCount === "number"
+        ? { totalTokens: usageMeta.totalTokenCount }
+        : {}),
+    },
+  };
+  if (foundTextPart && text.trim().length > 0) parsed.text = text;
+  if (response.modelVersion !== undefined) {
+    parsed.modelVersion = response.modelVersion;
+  }
+  return parsed;
 }
 
 export function createGeminiProvider(
@@ -125,36 +299,14 @@ export function createGeminiProvider(
   }
 
   const client: GeminiClient =
-    options.client ??
-    (new GoogleGenAI({
-      apiKey,
-      httpOptions: { timeout: timeoutMs },
-    }) as unknown as GeminiClient);
+    options.client ?? createGeminiSdkClient({ apiKey, timeoutMs });
 
   async function callOnce(
     request: GenerateRequest,
   ): Promise<GenerateContentResponseLike> {
-    return client.models.generateContent({
-      model,
-      contents: toSdkContents(request.messages),
-      config: {
-        systemInstruction: request.systemInstruction,
-        // Empty array would be rejected by the API; omit instead.
-        ...(request.tools.length > 0
-          ? {
-              tools: [
-                {
-                  functionDeclarations: request.tools.map((tool) => ({
-                    name: tool.name,
-                    description: tool.description,
-                    parametersJsonSchema: tool.parametersJsonSchema,
-                  })),
-                },
-              ],
-            }
-          : {}),
-      },
-    });
+    return client.models.generateContent(
+      buildGenerateContentParams(model, request),
+    );
   }
 
   return {
@@ -192,18 +344,9 @@ export function createGeminiProvider(
           continue;
         }
 
-        const text =
-          typeof response.text === "string" ? response.text : undefined;
-        const toolCalls = (response.functionCalls ?? [])
-          .filter(
-            (call) => typeof call.name === "string" && call.name.length > 0,
-          )
-          .map((call) => ({
-            type: "toolCall" as const,
-            ...(call.id !== undefined ? { id: call.id } : {}),
-            name: call.name as string,
-            args: call.args ?? {},
-          }));
+        const parsed = parseGenerateResponse(response);
+        const text = parsed.text;
+        const toolCalls = parsed.toolCalls;
 
         if (
           (text === undefined || text.trim().length === 0) &&
@@ -225,13 +368,13 @@ export function createGeminiProvider(
           attempts,
           hasText: text !== undefined && text.trim().length > 0,
           toolCallCount: toolCalls.length,
-          modelVersion: response.modelVersion,
+          modelVersion: parsed.modelVersion,
         });
 
         const result: GenerateResult = { toolCalls };
         if (text !== undefined && text.trim().length > 0) result.text = text;
-        if (response.modelVersion !== undefined) {
-          result.modelVersion = response.modelVersion;
+        if (parsed.modelVersion !== undefined) {
+          result.modelVersion = parsed.modelVersion;
         }
         return result;
       }
