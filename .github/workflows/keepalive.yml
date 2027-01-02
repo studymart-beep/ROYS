@@ -5,7 +5,9 @@ name: Render keep-alive
 # ping the production health endpoint well inside that idle window.
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Every 5 minutes, offset from the top of the hour: GitHub warns that
+    # scheduled workflows are delayed or dropped under load at :00.
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions: {}

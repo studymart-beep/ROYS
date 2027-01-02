@@ -13,7 +13,9 @@ const HEALTH_URL = "https://roys-backend-qzcg.onrender.com/healthz";
 
 describe("Render keep-alive workflow", () => {
   it("pings the production health endpoint inside Render's idle window", () => {
-    expect(KEEPALIVE_WORKFLOW).toMatch(/cron:\s*["']\*\/5 \* \* \* \*["']/);
+    expect(KEEPALIVE_WORKFLOW).toMatch(
+      /cron:\s*["']2,7,12,17,22,27,32,37,42,47,52,57 \* \* \* \*["']/,
+    );
     expect(KEEPALIVE_WORKFLOW).toContain(HEALTH_URL);
     expect(KEEPALIVE_WORKFLOW).toMatch(/^\s*workflow_dispatch:\s*$/m);
   });
