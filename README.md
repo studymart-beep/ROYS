@@ -127,9 +127,13 @@ service-role/secret key) and prints the reason without leaking values.
   available before `npm run build`.
 - The service runs on Render's Free plan, which spins down after 15 minutes
   without inbound traffic. A Telegram webhook delivery during spin-down receives
-  HTTP 502 until the service is awake. `.github/workflows/keepalive.yml` pings
-  `/healthz` every 5 minutes to keep the service warm. For guaranteed
-  availability without keep-alive pings, move the service to a paid plan.
+  HTTP 502 until the service is awake. While running, the backend pings its own
+  public `/healthz` endpoint every 5 minutes (using Render's automatically
+  injected `RENDER_EXTERNAL_URL`, with `PUBLIC_BASE_URL` as fallback) so the
+  instance stays warm; `.github/workflows/keepalive.yml` also pings `/healthz`
+  from GitHub Actions as an external backup. Keeping a Free instance awake uses
+  nearly all of the monthly 750 free instance hours. For guaranteed availability
+  without keep-alive pings, move the service to a paid plan.
 - The Phase 4 migration is deployed via the **Supabase migrations** workflow;
   if that workflow has never succeeded, run it once with
   `gh workflow run supabase-migrations.yml` before using the bot.

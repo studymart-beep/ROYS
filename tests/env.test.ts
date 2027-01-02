@@ -52,6 +52,7 @@ describe("loadEnv", () => {
     expect(env.SUPABASE_URL).toBe(SUPABASE_URL);
     expect(env.SUPABASE_SERVICE_ROLE_KEY).toBe(SUPABASE_SECRET_KEY);
     expect(env.PUBLIC_BASE_URL).toBeUndefined();
+    expect(env.RENDER_EXTERNAL_URL).toBeUndefined();
     expect(env.NODE_ENV).toBe("development");
     expect(env.LOG_LEVEL).toBe("info");
     expect(env.PORT).toBe(3000);

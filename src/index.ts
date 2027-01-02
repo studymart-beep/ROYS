@@ -13,6 +13,11 @@ import { createMemoryService } from "./memory/service.js";
 import { createSupabaseMemoryStore } from "./memory/store.js";
 import { createMemoryTools } from "./memory/tools.js";
 import { createAppServer } from "./server/app.js";
+import {
+  DEFAULT_KEEPALIVE_INTERVAL_MS,
+  startSelfKeepAlive,
+  type SelfKeepAlive,
+} from "./server/keepalive.js";
 import { createTelegramApi } from "./telegram/api.js";
 import { createUpdateHandler } from "./telegram/handler.js";
 import {
@@ -86,6 +91,7 @@ const webhookHandler = createWebhookHandler({
 });
 
 const server = createAppServer({ logger, webhook: webhookHandler });
+let keepAlive: SelfKeepAlive | undefined;
 
 server.listen(env.PORT, () => {
   logger.info("ROYS backend started", {
@@ -97,6 +103,18 @@ server.listen(env.PORT, () => {
     persistence: "supabase",
     registeredTools: toolRegistry.size(),
   });
+
+  // Keep the Render Free instance warm: a self-request to /healthz every 5
+  // minutes counts as inbound traffic, well inside the 15-minute idle limit.
+  const keepAliveBaseUrl = env.RENDER_EXTERNAL_URL ?? env.PUBLIC_BASE_URL;
+  if (keepAliveBaseUrl) {
+    keepAlive = startSelfKeepAlive({ baseUrl: keepAliveBaseUrl, logger });
+    logger.info("Self keep-alive enabled", {
+      intervalMs: DEFAULT_KEEPALIVE_INTERVAL_MS,
+    });
+  } else {
+    logger.info("Self keep-alive disabled (no public base URL configured)");
+  }
 
   // Connectivity probe only: log a warning and keep serving if the database
   // is temporarily unavailable. Requests report failures honestly.
@@ -120,6 +138,7 @@ server.listen(env.PORT, () => {
 
 function shutdown(signal: NodeJS.Signals): void {
   logger.info("Shutdown requested", { signal });
+  keepAlive?.stop();
   server.close(() => {
     logger.info("Shutdown complete", { signal });
     process.exit(0);

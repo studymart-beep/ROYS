@@ -137,6 +137,17 @@ const envSchema = z.object({
     .optional(),
 
   /**
+   * Public base URL injected automatically by Render for web services.
+   * Used by the in-process self keep-alive to ping /healthz every 5 minutes
+   * so the Free plan instance does not spin down between Telegram messages.
+   */
+  RENDER_EXTERNAL_URL: z
+    .string()
+    .trim()
+    .regex(/^https:\/\/[^\s/]+(\/[^\s]*)?$/, "must be an https:// URL")
+    .optional(),
+
+  /**
    * Gemini API key from Google AI Studio. Structural check only; the value
    * is never logged, never written to disk and only ever sent to Google's
    * own API endpoint.
